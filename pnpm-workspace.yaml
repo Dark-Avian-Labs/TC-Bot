@@ -8,6 +8,8 @@ overrides:
   gaxios: ^7.3.1
   google-auth-library: ^11.0.2
   minimatch@>=9: ^10.2.6
+  # discord.js/@discordjs/ws still pull ws 8.22.0. GHSA-37g9-w4hg-h9qr is fixed in 8.23.0+.
+  ws: 8.23.1
 
 update:
   githubActions: true
