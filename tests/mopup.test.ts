@@ -1,5 +1,5 @@
 import { Colors } from 'discord.js';
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 
 import {
   calculateMopupTiming,
@@ -98,6 +98,10 @@ describe('determineMopupStatus', () => {
 });
 
 describe('calculateMopupTiming', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('returns valid MopupInfo structure', () => {
     const result = calculateMopupTiming();
 
@@ -122,6 +126,25 @@ describe('calculateMopupTiming', () => {
     const nowSeconds = Math.floor(Date.now() / 1000);
     const result = calculateMopupTiming();
     expect(result.timestamp).toBeGreaterThanOrEqual(nowSeconds);
+  });
+
+  it('computes the mopup day index using the host timezone offset', () => {
+    // At epoch day 20001 + 8h00m01s UTC:
+    // - UTC (offset 0): hoursFromEpoch = 20001*24 + 1 -> odd day 20001 -> ACTIVE (8h-24h window)
+    // - UTC+2 (offset -120 min): hoursFromEpoch = 20001*24 - 1 -> even day 20000 -> ACTIVE (26h-34h window, different end time)
+    // - UTC+10 (offset -600 min): hoursFromEpoch = 20000*24 + 15 -> even day 20000 -> INACTIVE until 26h
+    const fixedNow = 20001 * 24 * 3600_000 + 8 * 3600_000 + 1000;
+    vi.spyOn(Date, 'now').mockReturnValue(fixedNow);
+
+    const tzSpy = vi.spyOn(Date.prototype, 'getTimezoneOffset');
+    tzSpy.mockReturnValue(0);
+    const utcResult = calculateMopupTiming();
+    expect(utcResult.status).toBe('ACTIVE');
+
+    tzSpy.mockReturnValue(-120);
+    const utcPlus2Result = calculateMopupTiming();
+    expect(utcPlus2Result.status).toBe('ACTIVE');
+    expect(utcPlus2Result.timestamp).not.toBe(utcResult.timestamp);
   });
 });
 
