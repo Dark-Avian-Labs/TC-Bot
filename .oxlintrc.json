@@ -1,4 +1,64 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "ignorePatterns": ["dist/**", "node_modules/**", "*.php", "*.cjs"]
+  "ignorePatterns": ["dist/**", "node_modules/**", "*.php", "*.cjs"],
+  "overrides": [
+    {
+      "files": ["src/**/*.ts"],
+      "rules": {
+        "no-restricted-properties": [
+          "error",
+          {
+            "property": "reply",
+            "message": "Use safeInteractionReply or safeMessageReply from src/helper/safeDiscordResponse.js so public-message fingerprint dedupe runs."
+          },
+          {
+            "property": "deferReply",
+            "message": "Use safeDeferReply from src/helper/safeDiscordResponse.js so public-message fingerprint dedupe runs."
+          },
+          {
+            "property": "followUp",
+            "message": "Use safeInteractionFollowUp from src/helper/safeDiscordResponse.js so public-message fingerprint dedupe runs."
+          },
+          {
+            "property": "send",
+            "message": "Use safeChannelSend from src/helper/safeDiscordResponse.js so public-message fingerprint dedupe runs."
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/helper/safeDiscordResponse.ts"],
+      "rules": {
+        "no-restricted-properties": "off"
+      }
+    },
+    {
+      "files": ["tests/**/*.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "../src/tc-bot.js",
+                "message": "Do not import src/tc-bot.ts in tests: it boots the Discord client and hard-requires Google Sheets credentials on import."
+              },
+              {
+                "name": "../src/tc-bot",
+                "message": "Do not import src/tc-bot.ts in tests: it boots the Discord client and hard-requires Google Sheets credentials on import."
+              },
+              {
+                "name": "../src/deployCommands.js",
+                "message": "Do not import src/deployCommands.ts in tests: it loads .env.production and deploys global slash commands on import."
+              },
+              {
+                "name": "../src/deployCommands",
+                "message": "Do not import src/deployCommands.ts in tests: it loads .env.production and deploys global slash commands on import."
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
 }
