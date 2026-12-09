@@ -29,7 +29,7 @@ Slash commands are registered by a separate deploy step. Restarting the bot does
 
 ## Self-hosting
 
-Node 26 or newer, and pnpm 12. Copy `.env.example` to `.env.development`. `pnpm start` leaves `NODE_ENV` unset, so it reads that file.
+Copy `.env.example` to `.env.development`. `pnpm start` leaves `NODE_ENV` unset, so it reads that file.
 
 ```
 pnpm install
