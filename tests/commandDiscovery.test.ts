@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -55,13 +56,7 @@ describe('commandDiscovery', () => {
     }
   });
 
-  it('matches dist/commands/**/*.js when built', async () => {
-    try {
-      await fs.access(DIST_COMMANDS_DIR);
-    } catch {
-      return;
-    }
-
+  it.skipIf(!existsSync(DIST_COMMANDS_DIR))('matches dist/commands/**/*.js when built', async () => {
     const srcFiles = await discoverCommandFiles(SRC_COMMANDS_DIR, '.ts');
     const distFiles = await discoverCommandFiles(DIST_COMMANDS_DIR, '.js');
 
