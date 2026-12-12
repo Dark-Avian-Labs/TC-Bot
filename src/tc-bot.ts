@@ -50,6 +50,8 @@ sentinelAgent?.start();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+// tsx (pnpm dev) runs the .ts sources; the build runs dist/**/*.js.
+const MODULE_EXTENSION = __filename.endsWith('.ts') ? '.ts' : '.js';
 
 const intents = [GatewayIntentBits.Guilds];
 if (ENABLE_LEGACY_MESSAGE_COMMANDS) {
@@ -299,7 +301,7 @@ async function loadCommands(): Promise<void> {
   const commandsPath = path.join(__dirname, 'commands');
   debugLogger.debug('COMMANDS', 'Commands directory', { path: commandsPath });
 
-  const files = await discoverCommandFiles(commandsPath, '.js');
+  const files = await discoverCommandFiles(commandsPath, MODULE_EXTENSION);
   debugLogger.debug('COMMANDS', 'Discovered command files recursively', {
     count: files.length,
   });
@@ -349,7 +351,7 @@ async function loadEvents(): Promise<void> {
   const eventsPath = path.join(__dirname, 'events');
   debugLogger.debug('EVENTS', 'Events directory', { path: eventsPath });
   const allFiles = await fs.readdir(eventsPath);
-  const eventFiles = allFiles.filter((f) => f.endsWith('.js'));
+  const eventFiles = allFiles.filter((f) => f.endsWith(MODULE_EXTENSION) && !f.endsWith('.d.ts'));
   debugLogger.debug('EVENTS', 'Found event files', {
     count: eventFiles.length,
   });
