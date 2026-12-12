@@ -1,10 +1,9 @@
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 import { REST, Routes } from 'discord.js';
 
-import { discoverCommandFiles } from './helper/commandDiscovery.js';
-import type { Command } from './types/index.js';
+import { assertTokenMatchesClientId, loadCommandDefinitions } from './helper/deployHelpers.js';
 
 process.env.ENV_FILE = '.env.production';
 await import('./env/loadEnv.js');
@@ -21,14 +20,6 @@ const TOKEN = token;
 
 const rest = new REST({ version: '10' }).setToken(TOKEN);
 
-function applicationIdFromBotToken(token: string): string | null {
-  const part = token.split('.')[0];
-  if (!part) return null;
-  const padded = part + '='.repeat((4 - (part.length % 4)) % 4);
-  const id = Buffer.from(padded, 'base64').toString('utf8');
-  return /^\d{17,20}$/.test(id) ? id : null;
-}
-
 (async function deployCommands(): Promise<void> {
   try {
     const commands = await loadCommands();
@@ -40,23 +31,7 @@ function applicationIdFromBotToken(token: string): string | null {
 })();
 
 async function loadCommands(): Promise<unknown[]> {
-  const commands: unknown[] = [];
-  const root = path.join(__dirname, 'commands');
-  const files = await discoverCommandFiles(root, '.ts');
-  for (const filePath of files) {
-    try {
-      const mod = await import(pathToFileURL(filePath).href);
-      const command = mod.default ?? mod;
-      if (command?.data && command?.execute) {
-        commands.push((command as Command).data.toJSON());
-      } else {
-        console.warn(`[DEPLOY] Skipping invalid command: ${filePath}`);
-      }
-    } catch (err) {
-      console.error(`[DEPLOY] Failed to load command: ${filePath}`, err);
-    }
-  }
-
+  const commands = await loadCommandDefinitions(path.join(__dirname, 'commands'), '.ts');
   console.log(`[DEPLOY] Loaded ${commands.length} commands.`);
   return commands;
 }
@@ -75,12 +50,7 @@ async function deployNewCommands(commands: unknown[]): Promise<void> {
     throw new Error('Missing GUILD_ID in environment variables');
   }
 
-  const tokenAppId = applicationIdFromBotToken(TOKEN);
-  if (tokenAppId && tokenAppId !== clientId) {
-    throw new Error(
-      `TOKEN belongs to application ${tokenAppId}, but CLIENT_ID is ${clientId}. They must be the same Discord app.`,
-    );
-  }
+  assertTokenMatchesClientId(TOKEN, clientId);
 
   console.log(`[DEPLOY] Target: global deployment via .env.production.`);
   console.log(`[DEPLOY] Guild commands will be cleared (${guildId}).`);
