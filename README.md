@@ -28,7 +28,7 @@ Slash commands are registered by a separate deploy step. Restarting the bot does
 
 ## Self-hosting
 
-The committed `.env.development` and `.env.production` are dotenvx-encrypted for the maintainer's keys. Replace `.env.development` with a copy of `.env.example` filled in with your own values. `pnpm start` leaves `NODE_ENV` unset, so it reads that file.
+The committed `.env.development` and `.env.production` are dotenvx-encrypted for the maintainer's keys, and `.env.config*` carry the maintainer's ids. For your own bot, copy `.env.example` to `.env.development`, fill in your values, and delete or edit `.env.config*` (a value from your own environment always wins).
 
 ```
 pnpm install
@@ -36,9 +36,9 @@ pnpm run build
 pnpm start
 ```
 
-Put `client_secret.json` in the project root. Boot reads it for the Google Sheet even before a command asks for troop numbers. `GOOGLE_SHEET_ID` is the numeric tab id from the sheet URL, not the tab's name.
+Google Sheets access needs a service account. Set `GOOGLE_SERVICE_ACCOUNT_EMAIL` and `GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY` (the key may be one line with `\n` escapes), or put the JSON key at `client_secret.json` in the project root (or point `GOOGLE_SERVICE_ACCOUNT_FILE` at it). `GOOGLE_SHEET_ID` is the numeric tab id from the sheet URL, not the tab's name.
 
-`pnpm run deploy` always loads `.env.production`, registers slash commands globally, and then clears guild commands for `GUILD_ID`. Run it after a command change. A production process needs `NODE_ENV=production` and that same env file, plus the Discord token and the sheet ids the example lists.
+Slash commands are published by a separate step. `pnpm run deploy:dev` registers them on the development guild only. `pnpm run deploy` loads the production env, registers them globally and clears the guild commands for `GUILD_ID`. A production process needs `NODE_ENV=production` and `.env.production`.
 
 ## License
 

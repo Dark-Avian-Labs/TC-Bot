@@ -6,8 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   applicationIdFromBotToken,
+  assertDevDeployTarget,
   assertTokenMatchesClientId,
   loadCommandDefinitions,
+  readEnvConfigValues,
 } from '../src/helper/deployHelpers.js';
 import { silenceConsole } from './fakes.js';
 
@@ -130,5 +132,58 @@ describe('loadCommandDefinitions', () => {
         `${definition.name} description is too long for Discord`,
       ).toBeLessThanOrEqual(100);
     }
+  });
+});
+
+describe('readEnvConfigValues', () => {
+  it('reads names and values and skips comments', () => {
+    expect(readEnvConfigValues('# c\nCLIENT_ID=1\n\nGUILD_ID="2"\nexport X=3\n')).toEqual({
+      CLIENT_ID: '1',
+      GUILD_ID: '2',
+      X: '3',
+    });
+  });
+});
+
+describe('assertDevDeployTarget', () => {
+  const dev = '123456789012345678';
+  const base = {
+    nodeEnv: 'development',
+    token: tokenFor(dev),
+    clientId: dev,
+    guildId: '111111111111111111',
+    prodClientId: '999999999999999999',
+    prodGuildId: '222222222222222222',
+  };
+
+  it('accepts the dev app on the dev guild', () => {
+    expect(() => assertDevDeployTarget(base)).not.toThrow();
+    expect(() => assertDevDeployTarget({ ...base, nodeEnv: undefined })).not.toThrow();
+  });
+
+  it('refuses NODE_ENV=production', () => {
+    expect(() => assertDevDeployTarget({ ...base, nodeEnv: 'production' })).toThrow('NODE_ENV=production');
+  });
+
+  it('refuses a token it cannot read', () => {
+    expect(() => assertDevDeployTarget({ ...base, token: 'opaque-token' })).toThrow(
+      'could not read the application id',
+    );
+  });
+
+  it('refuses a token of another application', () => {
+    expect(() => assertDevDeployTarget({ ...base, token: tokenFor('999999999999999999') })).toThrow(
+      'TOKEN belongs to application 999999999999999999',
+    );
+  });
+
+  it('refuses the production application', () => {
+    expect(() =>
+      assertDevDeployTarget({ ...base, token: tokenFor('999999999999999999'), clientId: '999999999999999999' }),
+    ).toThrow('production application');
+  });
+
+  it('refuses the production guild', () => {
+    expect(() => assertDevDeployTarget({ ...base, guildId: '222222222222222222' })).toThrow('production guild');
   });
 });
