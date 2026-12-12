@@ -5,7 +5,6 @@
 # TC-Bot
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square)](LICENSE)
-![Node](https://img.shields.io/badge/Node-%3E%3D26-339933?logo=node.js&logoColor=white&style=flat-square)
 ![TypeScript](https://img.shields.io/badge/TypeScript-7.x-3178C6?logo=typescript&logoColor=white&style=flat-square)
 [![Cursor](https://img.shields.io/badge/Cursor-IDE-141414?logo=cursor&logoColor=white&style=flat-square)](https://cursor.com)
 
@@ -29,7 +28,7 @@ Slash commands are registered by a separate deploy step. Restarting the bot does
 
 ## Self-hosting
 
-Copy `.env.example` to `.env.development`. `pnpm start` leaves `NODE_ENV` unset, so it reads that file.
+The committed `.env.development` and `.env.production` are dotenvx-encrypted for the maintainer's keys. Replace `.env.development` with a copy of `.env.example` filled in with your own values. `pnpm start` leaves `NODE_ENV` unset, so it reads that file.
 
 ```
 pnpm install
