@@ -3,74 +3,67 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 
 const require = createRequire(import.meta.url);
-const { config: loadEnv } = require('@dotenvx/dotenvx') as typeof import('@dotenvx/dotenvx');
+const { config: loadEnvFile } = require('@dotenvx/dotenvx') as typeof import('@dotenvx/dotenvx');
 
-function resolveEnvPath(): string {
-  const baseDir = path.resolve(process.cwd());
-  const defaultFile =
-    process.env.NODE_ENV === 'production' ? '.env.production' : '.env.development';
-  const explicitFile = process.env.ENV_FILE?.trim();
+/**
+ * Env files for one process, in load order (the first file that defines a name wins; a real
+ * `process.env` value beats every file). Layout (enforced by scripts/ci/check-env-files.mjs):
+ *
+ *   .env.<env>          encrypted with dotenvx, secrets only. Required in production.
+ *   .env.config.<env>   plaintext, non-secret values that differ per environment.
+ *   .env.config         plaintext, non-secret values shared by both environments.
+ *
+ * NODE_ENV=test loads only `.env.test` when it exists.
+ */
+export function resolveEnvFilePaths(projectRoot: string, nodeEnv = process.env.NODE_ENV): string[] {
+  const normalized = (nodeEnv ?? '').trim().toLowerCase();
 
-  if (explicitFile) {
-    const rejectExplicitFile = (reason: string): void => {
-      console.warn(
-        `[Config] Ignoring ENV_FILE value "${explicitFile}": ${reason}. Using default "${defaultFile}".`,
-      );
-    };
-
-    if (path.isAbsolute(explicitFile)) {
-      rejectExplicitFile('ignored absolute path');
-      return path.resolve(baseDir, defaultFile);
-    }
-
-    const hasTraversal = /(^|[\\/])\.\.([\\/]|$)/.test(explicitFile);
-    if (hasTraversal) {
-      rejectExplicitFile('ignored path containing traversal segments');
-      return path.resolve(baseDir, defaultFile);
-    }
-
-    const resolved = path.resolve(baseDir, path.normalize(explicitFile));
-    const relative = path.relative(baseDir, resolved);
-    const isInBaseDir = relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);
-    if (!isInBaseDir) {
-      rejectExplicitFile('ignored path outside base directory');
-      return path.resolve(baseDir, defaultFile);
-    }
-
-    if (!fs.existsSync(resolved)) {
-      return resolved;
-    }
-
-    try {
-      const baseRealPath = fs.realpathSync.native(baseDir);
-      const resolvedRealPath = fs.realpathSync.native(resolved);
-      const resolvedRelativeToBase = path.relative(baseRealPath, resolvedRealPath);
-      const isRealPathInBaseDir =
-        !resolvedRelativeToBase.startsWith('..') && !path.isAbsolute(resolvedRelativeToBase);
-      if (!isRealPathInBaseDir) {
-        rejectExplicitFile('ignored path resolving outside baseDir or symlink traversal');
-        return path.resolve(baseDir, defaultFile);
-      }
-
-      return resolved;
-    } catch {
-      rejectExplicitFile('ignored path due to realpath validation failure');
-      return path.resolve(baseDir, defaultFile);
-    }
+  if (normalized === 'test') {
+    const testPath = path.join(projectRoot, '.env.test');
+    return fs.existsSync(testPath) ? [testPath] : [];
   }
 
-  return path.resolve(baseDir, defaultFile);
+  if (normalized && normalized !== 'production' && normalized !== 'development') {
+    throw new Error(
+      `[Config] Unsupported NODE_ENV "${nodeEnv}". Use production, development, or test.`,
+    );
+  }
+
+  const envName = normalized === 'production' ? 'production' : 'development';
+  const secretsPath = path.join(projectRoot, `.env.${envName}`);
+  if (envName === 'production' && !fs.existsSync(secretsPath)) {
+    throw new Error('[Config] Missing .env.production. Refusing to start production without it.');
+  }
+  return [
+    secretsPath,
+    path.join(projectRoot, `.env.config.${envName}`),
+    path.join(projectRoot, '.env.config'),
+  ].filter((candidate) => fs.existsSync(candidate));
 }
 
-const envPath = resolveEnvPath();
+/** Loads `.env.keys` (when present) and then the layered env files for the current NODE_ENV. */
+export function loadAppEnv(projectRoot = process.cwd()): string[] {
+  const keysPath = path.join(projectRoot, '.env.keys');
+  if (fs.existsSync(keysPath)) {
+    loadEnvFile({ path: keysPath, quiet: true });
+  }
 
-if (fs.existsSync(envPath)) {
+  const envFilePaths = resolveEnvFilePaths(projectRoot);
+  if (envFilePaths.length === 0) {
+    console.debug(`[Config] No env files found in "${projectRoot}", skipping.`);
+    return envFilePaths;
+  }
   try {
-    loadEnv({ path: envPath, quiet: true });
+    loadEnvFile({ path: envFilePaths, quiet: true });
   } catch (error) {
-    console.error(`[Config] Failed to load environment via loadEnv from "${envPath}".`, error);
+    console.error(
+      `[Config] Failed to load environment from ${envFilePaths.map((f) => `"${path.basename(f)}"`).join(', ')}.`,
+    );
     throw error;
   }
-} else {
-  console.debug(`[Config] No .env file found at "${envPath}", skipping loadEnv.`);
+  return envFilePaths;
+}
+
+if (process.env.TC_BOT_SKIP_LOAD_ENV !== '1') {
+  loadAppEnv(path.resolve(process.cwd()));
 }

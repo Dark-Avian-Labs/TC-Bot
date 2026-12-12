@@ -16,6 +16,8 @@ on:
       - 'run-quality-checks.mjs'
       - 'release.mjs'
       - '.env.production'
+      - '.env.config'
+      - '.env.config.production'
       - '.forgejo/workflows/ci.yml'
   workflow_dispatch:
 
@@ -111,9 +113,6 @@ jobs:
     needs: [deployment-check]
     if: needs.deployment-check.outputs.deploy == 'true'
 
-    env:
-      DOTENV_PRIVATE_KEY_PRODUCTION: ${{ secrets.DOTENV_PRIVATE_KEY_PRODUCTION }}
-
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -125,12 +124,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Run quality checks
-        run: |
-          if [ -z "$DOTENV_PRIVATE_KEY_PRODUCTION" ]; then
-            echo "ERROR: DOTENV_PRIVATE_KEY_PRODUCTION secret is missing or empty."
-            exit 1
-          fi
-          pnpm exec dotenvx run --strict -f .env.production -- pnpm run validate
+        run: pnpm run validate
 
   build-and-deploy:
     runs-on: build-node26
@@ -154,30 +148,10 @@ jobs:
       - name: Build native modules
         run: pnpm rebuild better-sqlite3 esbuild
 
-      - name: Create client_secret.json from secret
-        env:
-          GOOGLE_CLIENT_SECRET_BASE64: ${{ secrets.GOOGLE_CLIENT_SECRET_BASE64 }}
-        run: |
-          if [ -z "$GOOGLE_CLIENT_SECRET_BASE64" ]; then
-            echo "ERROR: GOOGLE_CLIENT_SECRET_BASE64 secret is missing or empty."
-            exit 1
-          fi
-          printf '%s' "$GOOGLE_CLIENT_SECRET_BASE64" | base64 -d > client_secret.json
-
+      # No production secret on the runner: the build needs none, and slash commands are
+      # registered on the server (see "Register slash commands").
       - name: Build TypeScript
-        env:
-          DOTENV_PRIVATE_KEY_PRODUCTION: ${{ secrets.DOTENV_PRIVATE_KEY_PRODUCTION }}
-        run: |
-          if [ -z "$DOTENV_PRIVATE_KEY_PRODUCTION" ]; then
-            echo "ERROR: DOTENV_PRIVATE_KEY_PRODUCTION secret is missing or empty."
-            exit 1
-          fi
-          pnpm exec dotenvx run --strict -f .env.production -- pnpm run build
-
-      - name: Deploy slash commands
-        env:
-          DOTENV_PRIVATE_KEY_PRODUCTION: ${{ secrets.DOTENV_PRIVATE_KEY_PRODUCTION }}
-        run: pnpm exec dotenvx run --strict -f .env.production -- pnpm run deploy
+        run: pnpm run build
 
       - name: List built files (debug)
         run: ls -la dist/
@@ -236,8 +210,6 @@ jobs:
           fi
 
       - name: Prepare deployment
-        env:
-          DOTENV_PRIVATE_KEY_PRODUCTION: ${{ secrets.DOTENV_PRIVATE_KEY_PRODUCTION }}
         run: |
           mkdir -p /tmp/deploy
           cp -r dist/ /tmp/deploy/
@@ -245,11 +217,7 @@ jobs:
           cp pnpm-workspace.yaml /tmp/deploy/
           cp -r node_modules/ /tmp/deploy/
           cp ecosystem.config.cjs /tmp/deploy/
-          cp client_secret.json /tmp/deploy/
-          cp .env.production /tmp/deploy/
-          printf 'DOTENV_PRIVATE_KEY_PRODUCTION=%s\n' "$DOTENV_PRIVATE_KEY_PRODUCTION" > /tmp/deploy/.env.keys
-          chmod 640 /tmp/deploy/.env.keys
-          test -s /tmp/deploy/.env.keys || { echo "ERROR: Failed to create .env.keys in deployment bundle."; exit 1; }
+          cp .env.production .env.config .env.config.production /tmp/deploy/
 
       - name: Deploy to server
         env:
@@ -269,13 +237,6 @@ jobs:
             /tmp/deploy/ \
             "$SERVER_USER@${DEPLOY_HOST:-$SERVER_HOST}:$SERVER_PATH/"
 
-          rsync -av --no-times \
-            --chmod=F640 \
-            --omit-dir-times \
-            -e "ssh -p $SERVER_SSH_PORT -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts" \
-            /tmp/deploy/.env.keys \
-            "$SERVER_USER@${DEPLOY_HOST:-$SERVER_HOST}:$SERVER_PATH/.env.keys"
-
       - name: Restrict secret files
         env:
           SERVER_SSH_PORT: ${{ secrets.SERVER_SSH_PORT }}
@@ -283,12 +244,26 @@ jobs:
           SERVER_HOST: ${{ secrets.SERVER_HOST }}
           SERVER_PATH: ${{ secrets.SERVER_PATH }}
         run: |
-          # Owner deploy (rw), pm2-user read via ACL, nobody else (group web/caddy excluded).
+          # The production key lives only on the server (/etc/pm2-user/secrets/tc-bot.keys, root:pm2-user 0440);
+          # .env.keys is a symlink to it. Encrypted env: owner deploy (rw), pm2-user read via ACL, nobody else.
           ssh -p "$SERVER_SSH_PORT" -i ~/.ssh/deploy_key \
             -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile=~/.ssh/known_hosts \
             "$SERVER_USER@${DEPLOY_HOST:-$SERVER_HOST}" \
-            "set -e; cd '$SERVER_PATH'; for f in .env.keys .env.production .env .env.local; do if [ -f \"\$f\" ] && [ ! -L \"\$f\" ]; then setfacl -b \"\$f\"; chmod 600 \"\$f\"; setfacl -m u:pm2-user:r \"\$f\"; fi; done"
+            "set -e; cd '$SERVER_PATH'; rm -f client_secret.json; ln -sfn /etc/pm2-user/secrets/tc-bot.keys .env.keys; for f in .env.production .env .env.local; do if [ -f \"\$f\" ] && [ ! -L \"\$f\" ]; then setfacl -b \"\$f\"; chmod 600 \"\$f\"; setfacl -m u:pm2-user:r \"\$f\"; fi; done"
+
+      - name: Register slash commands
+        env:
+          SERVER_SSH_PORT: ${{ secrets.SERVER_SSH_PORT }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+        run: |
+          # Runs dist/deployCommands.js as pm2-user, which can read the server-side production key.
+          ssh -p "$SERVER_SSH_PORT" -i ~/.ssh/deploy_key \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile=~/.ssh/known_hosts \
+            "$SERVER_USER@${DEPLOY_HOST:-$SERVER_HOST}" \
+            "sudo -n -u pm2-user /usr/local/sbin/tc-bot-deploy-commands"
 
       - name: Restart PM2
         env:

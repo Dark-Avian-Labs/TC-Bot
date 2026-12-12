@@ -22,6 +22,7 @@ import { stopLatencyMonitoring } from './events/clientReady.js';
 import { discoverCommandFiles } from './helper/commandDiscovery.js';
 import { ENABLE_LEGACY_MESSAGE_COMMANDS, TIMERS } from './helper/constants.js';
 import { debugLogger } from './helper/debugLogger.js';
+import { loadGoogleCredentials } from './helper/googleCredentials.js';
 import { stopIdempotencyCleanup } from './helper/idempotencyGuard.js';
 import { isTransientNetworkError } from './helper/logError.js';
 import { calculateMopupTiming, buildMopupAnnouncementEmbed } from './helper/mopup.js';
@@ -36,11 +37,6 @@ declare module 'discord.js' {
     commands: Collection<string, Command>;
     GoogleSheets: GoogleSheetsClient | null;
   }
-}
-
-interface ServiceAccountCredentials {
-  client_email: string;
-  private_key: string;
 }
 
 io.init();
@@ -236,7 +232,8 @@ async function gracefulShutdown(signal?: string, crash?: unknown): Promise<void>
 async function initializeGoogleSheets(): Promise<void> {
   debugLogger.step('GOOGLE_SHEETS', 'Initializing Google Sheets connection');
   const SCOPES = ['https://www.googleapis.com/auth/spreadsheets.readonly'];
-  const credentials = await loadGoogleCredentials();
+  const { credentials, source } = await loadGoogleCredentials();
+  console.log(`[BOOT] Google service account credentials loaded from ${source}.`);
 
   debugLogger.debug('GOOGLE_SHEETS', 'Creating JWT service account authentication', {
     email: credentials.client_email,
@@ -295,35 +292,6 @@ async function initializeGoogleSheets(): Promise<void> {
     title,
     spreadsheetId: getSpreadsheetId(),
   });
-}
-
-async function loadGoogleCredentials(): Promise<ServiceAccountCredentials> {
-  const credentialsPath = path.resolve(process.cwd(), 'client_secret.json');
-  let parsed: unknown;
-
-  try {
-    const raw = await fs.readFile(credentialsPath, 'utf8');
-    parsed = JSON.parse(raw);
-  } catch (error) {
-    throw new Error(
-      `Failed to load Google credentials from ${credentialsPath}: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    );
-  }
-
-  const clientEmail = (parsed as { client_email?: unknown })?.client_email;
-  const privateKey = (parsed as { private_key?: unknown })?.private_key;
-  if (typeof clientEmail !== 'string' || typeof privateKey !== 'string') {
-    throw new Error(
-      `Invalid Google credentials file at ${credentialsPath}: missing client_email/private_key`,
-    );
-  }
-
-  return {
-    client_email: clientEmail,
-    private_key: privateKey,
-  };
 }
 
 async function loadCommands(): Promise<void> {
