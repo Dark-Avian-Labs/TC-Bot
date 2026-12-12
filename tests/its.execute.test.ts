@@ -97,7 +97,9 @@ describe('/its execute', () => {
 
     await its.execute(interaction);
 
-    expect(lastCallArg<{ content: string; flags: number }>(reply).content).toContain(`You entered skill level ${level}.`);
+    expect(lastCallArg<{ content: string; flags: number }>(reply).content).toContain(
+      `You entered skill level ${level}.`,
+    );
     expect(lastCallArg<{ flags: number }>(reply).flags).toBe(64);
     expect(deferReply).not.toHaveBeenCalled();
     expect(valuesGet).not.toHaveBeenCalled();

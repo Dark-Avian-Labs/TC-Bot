@@ -269,7 +269,12 @@ describe('/healtroop select menu', () => {
   it.each([
     ['a broken tier', 'healtroop:x|Walker|50|user-1', ['Walker Beta'], 'Invalid selection.'],
     ['no selected value', 'healtroop:12|Walker|50|user-1', [], 'Invalid selection.'],
-    ['a name that left the sheet', 'healtroop:12|Walker|50|user-1', ['Gone'], 'No rows found for that troop name anymore.'],
+    [
+      'a name that left the sheet',
+      'healtroop:12|Walker|50|user-1',
+      ['Gone'],
+      'No rows found for that troop name anymore.',
+    ],
   ])('answers %s', async (_label, customId, values, content) => {
     const { discord } = clientWith(walkers);
     const { interaction, update } = createFakeInteraction({ customId, values, client: discord });

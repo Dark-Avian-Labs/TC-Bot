@@ -67,7 +67,15 @@ afterEach(() => {
 describe('/damage execute', () => {
   it('calculates damage from the sheet stats and the options, and reports kills', async () => {
     const { discord } = clientWith([rifleman, walker]);
-    const options = { ...baseOptions, bonus_atk: 50, bonus_def: 25, crit_dmg: 100, crit_wither: 20, pen: 10, damage_mod: 5 };
+    const options = {
+      ...baseOptions,
+      bonus_atk: 50,
+      bonus_def: 25,
+      crit_dmg: 100,
+      crit_wither: 20,
+      pen: 10,
+      damage_mod: 5,
+    };
     const { interaction, deferReply, editReply } = createFakeInteraction({ options, client: discord });
 
     await damage.execute(interaction);
@@ -93,7 +101,9 @@ describe('/damage execute', () => {
     const [selection, result, breakdown] = embed.fields ?? [];
     expect(selection.value).toContain('10x Rifleman (T12 Infantry)\nvs Walker Alpha (T12 Walker)');
     expect(result.value).toContain('Damage (crit)::');
-    expect(result.value).toContain(`Kills:: ${Math.floor(expected!.damage / 4000).toLocaleString('en-US')}  (4,000 HP each)`);
+    expect(result.value).toContain(
+      `Kills:: ${Math.floor(expected!.damage / 4000).toLocaleString('en-US')}  (4,000 HP each)`,
+    );
     expect(breakdown.value).toContain('ATK::    1,000 + 50% = 1,500');
     expect(breakdown.value).toContain('Crit::   2 + 80% = 2.80');
     expect(breakdown.value).toContain('Troops:: 10');
@@ -274,7 +284,12 @@ describe('/damage execute', () => {
 
     it.each([
       ['a malformed custom id', 'damage:oops', ['Rifleman A'], 'Invalid selection.'],
-      ['an unknown calculation', 'damage:never-existed:atk', ['Rifleman A'], 'This damage calculation expired. Run /damage again.'],
+      [
+        'an unknown calculation',
+        'damage:never-existed:atk',
+        ['Rifleman A'],
+        'This damage calculation expired. Run /damage again.',
+      ],
     ])('answers %s', async (_label, customId, values, content) => {
       const { discord } = clientWith([...attackers, walker]);
       const { interaction, update } = createFakeInteraction({ customId, values, client: discord });

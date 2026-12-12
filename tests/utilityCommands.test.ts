@@ -20,13 +20,20 @@ vi.mock('../src/helper/usageTracker.js', () => ({
   getTopCommands: vi.fn<(since: string, limit: number) => MetricsTopCommand[]>(),
 }));
 
-function makeCommand(name: string, description: string, options: { admin?: boolean; examples?: string[] } = {}): Command {
+function makeCommand(
+  name: string,
+  description: string,
+  options: { admin?: boolean; examples?: string[] } = {},
+): Command {
   const data = new SlashCommandBuilder().setName(name).setDescription(description);
   if (options.admin) data.setDefaultMemberPermissions(PermissionFlagsBits.Administrator);
   return { data, examples: options.examples, execute: async () => undefined };
 }
 
-function helpInteraction(commands: Command[], init: { guildId?: string | null; permissions?: PermissionsBitField | null } = {}) {
+function helpInteraction(
+  commands: Command[],
+  init: { guildId?: string | null; permissions?: PermissionsBitField | null } = {},
+) {
   return createFakeInteraction({
     client: createFakeClient({ commands }),
     guildId: init.guildId,
@@ -56,7 +63,10 @@ describe('/help', () => {
   });
 
   it('lists each command with its examples', async () => {
-    const { interaction, reply } = helpInteraction([ping, makeCommand('its', 'Kills with iTS.', { examples: ['/its a', '/its b'] })]);
+    const { interaction, reply } = helpInteraction([
+      ping,
+      makeCommand('its', 'Kills with iTS.', { examples: ['/its a', '/its b'] }),
+    ]);
 
     await help.execute(interaction);
 
@@ -70,17 +80,24 @@ describe('/help', () => {
   });
 
   it('hides admin-only commands from members without the permission', async () => {
-    const member = helpInteraction([ping, reboot], { permissions: new PermissionsBitField(PermissionFlagsBits.SendMessages) });
+    const member = helpInteraction([ping, reboot], {
+      permissions: new PermissionsBitField(PermissionFlagsBits.SendMessages),
+    });
     await help.execute(member.interaction);
     expect(lastEmbed(member.reply).description).not.toContain('/reboot');
 
-    const admin = helpInteraction([ping, reboot], { permissions: new PermissionsBitField(PermissionFlagsBits.Administrator) });
+    const admin = helpInteraction([ping, reboot], {
+      permissions: new PermissionsBitField(PermissionFlagsBits.Administrator),
+    });
     await help.execute(admin.interaction);
     expect(lastEmbed(admin.reply).description).toContain('/reboot');
   });
 
   it('hides admin-only commands outside a server and when permissions are unknown', async () => {
-    const dm = helpInteraction([ping, reboot], { guildId: null, permissions: new PermissionsBitField(PermissionFlagsBits.Administrator) });
+    const dm = helpInteraction([ping, reboot], {
+      guildId: null,
+      permissions: new PermissionsBitField(PermissionFlagsBits.Administrator),
+    });
     await help.execute(dm.interaction);
     expect(lastEmbed(dm.reply).description).not.toContain('/reboot');
 
@@ -203,7 +220,9 @@ describe('/ping', () => {
   it('answers Pong, then edits in the round-trip and gateway latency', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T00:00:00.500Z'));
-    const { interaction, reply, editReply, raw } = createFakeInteraction({ client: createFakeClient({ commands: [] }) });
+    const { interaction, reply, editReply, raw } = createFakeInteraction({
+      client: createFakeClient({ commands: [] }),
+    });
     raw.createdTimestamp = Date.parse('2026-01-01T00:00:00.380Z');
     (raw.client as unknown as { ws: { ping: number } }).ws.ping = 41.6;
 
@@ -222,7 +241,9 @@ describe('/mopup', () => {
 
     await mopupCommand.execute(interaction);
 
-    const payload = lastCallArg<{ embeds: { toJSON(): { title: string; fields: { name: string; value: string }[] } }[] }>(reply);
+    const payload = lastCallArg<{
+      embeds: { toJSON(): { title: string; fields: { name: string; value: string }[] } }[];
+    }>(reply);
     const embed = payload.embeds[0].toJSON();
     expect(embed.title).toBe('Mopup');
     expect(embed.fields.map((field) => field.name)).toEqual(['Status:', 'Time remaining:', 'Local time:']);

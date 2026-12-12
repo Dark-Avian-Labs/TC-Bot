@@ -95,11 +95,17 @@ export function createFakeInteraction(init: FakeInteractionInit = {}) {
 }
 
 /** A Google Sheets client whose tab is `sheet`; values are served exactly as the API would. */
-export function createFakeSheetsClient(sheet: { sheetId: number; title: string; values: unknown[][] }) {
+export function createFakeSheetsClient(sheet: {
+  sheetId: number;
+  title: string;
+  values: unknown[][];
+}) {
   const get = vi.fn<AsyncFn>(async (..._args: unknown[]) => ({
     data: { sheets: [{ properties: { sheetId: sheet.sheetId, title: sheet.title } }] },
   }));
-  const valuesGet = vi.fn<AsyncFn>(async (..._args: unknown[]) => ({ data: { values: sheet.values } }));
+  const valuesGet = vi.fn<AsyncFn>(async (..._args: unknown[]) => ({
+    data: { values: sheet.values },
+  }));
   const client = {
     spreadsheetId: `fake-spreadsheet-${++spreadsheetCounter}`,
     sheetsApi: { spreadsheets: { get, values: { get: valuesGet } } },

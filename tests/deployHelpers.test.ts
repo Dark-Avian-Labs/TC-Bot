@@ -84,7 +84,10 @@ describe('loadCommandDefinitions', () => {
   });
 
   it('accepts a module that exports the command directly instead of as default', async () => {
-    await writeCommand('named.js', "export const data = { toJSON: () => ({ name: 'named' }) }; export const execute = async () => {};");
+    await writeCommand(
+      'named.js',
+      "export const data = { toJSON: () => ({ name: 'named' }) }; export const execute = async () => {};",
+    );
 
     expect(await loadCommandDefinitions(root, '.js')).toEqual([{ name: 'named' }]);
   });
@@ -122,7 +125,10 @@ describe('loadCommandDefinitions', () => {
     ]);
     for (const definition of definitions) {
       expect(definition.description.length, `${definition.name} needs a description`).toBeGreaterThan(0);
-      expect(definition.description.length, `${definition.name} description is too long for Discord`).toBeLessThanOrEqual(100);
+      expect(
+        definition.description.length,
+        `${definition.name} description is too long for Discord`,
+      ).toBeLessThanOrEqual(100);
     }
   });
 });

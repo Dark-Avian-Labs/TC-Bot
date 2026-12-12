@@ -196,7 +196,12 @@ describe('safeInteractionFollowUp', () => {
 
 describe('safeMessageReply', () => {
   it('replies, then removes earlier identical replies to the same message', async () => {
-    const duplicate = createFakeChannelMessage({ id: 'older', content: 'hi', referenceId: 'parent-1', createdTimestamp: 1 });
+    const duplicate = createFakeChannelMessage({
+      id: 'older',
+      content: 'hi',
+      referenceId: 'parent-1',
+      createdTimestamp: 1,
+    });
     const { channel } = createChannel([duplicate.message]);
     const sent = {
       id: 'newer',

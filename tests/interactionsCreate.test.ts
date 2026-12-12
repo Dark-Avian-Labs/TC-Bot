@@ -27,10 +27,7 @@ function makeCommand(name: string, overrides: Partial<Command> = {}) {
   return { command, execute };
 }
 
-function chatInput(
-  commands: Command[],
-  init: Parameters<typeof createFakeInteraction>[0] & { commandName: string },
-) {
+function chatInput(commands: Command[], init: Parameters<typeof createFakeInteraction>[0] & { commandName: string }) {
   return createFakeInteraction({ ...init, client: createFakeClient({ commands }) });
 }
 

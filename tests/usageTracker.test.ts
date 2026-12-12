@@ -37,7 +37,9 @@ function withRawDb<T>(fn: (db: Database.Database) => T): T {
 function usageRows() {
   return withRawDb(
     (db) =>
-      db.prepare('SELECT command_name, user_id, guild_id, success, error_message FROM command_usage ORDER BY id').all() as {
+      db
+        .prepare('SELECT command_name, user_id, guild_id, success, error_message FROM command_usage ORDER BY id')
+        .all() as {
         command_name: string;
         user_id: string | null;
         guild_id: string | null;
@@ -139,7 +141,11 @@ describe('command usage', () => {
 
   it('requeues a failed batch and gives up after the retry limit', async () => {
     vi.useFakeTimers();
-    const t = await loadTracker({ METRICS_FLUSH_BATCH_SIZE: '1', METRICS_MAX_RETRIES: '2', METRICS_FLUSH_INTERVAL_MS: '100' });
+    const t = await loadTracker({
+      METRICS_FLUSH_BATCH_SIZE: '1',
+      METRICS_MAX_RETRIES: '2',
+      METRICS_FLUSH_INTERVAL_MS: '100',
+    });
     t.getMetricsTotals(EPOCH);
     withRawDb((db) => db.exec('DROP TABLE command_usage'));
 
@@ -159,9 +165,7 @@ describe('command usage', () => {
 describe('metrics queries', () => {
   function seed(rows: [string, number, string][]) {
     withRawDb((db) => {
-      const insert = db.prepare(
-        'INSERT INTO command_usage (command_name, success, created_at) VALUES (?, ?, ?)',
-      );
+      const insert = db.prepare('INSERT INTO command_usage (command_name, success, created_at) VALUES (?, ?, ?)');
       for (const row of rows) insert.run(...row);
     });
   }
@@ -210,7 +214,9 @@ describe('metrics queries', () => {
 describe('retention', () => {
   function seedAges(daysAgo: number[]) {
     withRawDb((db) => {
-      const insert = db.prepare("INSERT INTO command_usage (command_name, success, created_at) VALUES (?, 1, datetime('now', ?))");
+      const insert = db.prepare(
+        "INSERT INTO command_usage (command_name, success, created_at) VALUES (?, 1, datetime('now', ?))",
+      );
       for (const days of daysAgo) insert.run(`${days}d`, `-${days} days`);
     });
   }
@@ -262,8 +268,12 @@ describe('WAL checkpoint timer', () => {
     t.stopWALCheckpoint();
     t.stopWALCheckpoint();
 
-    expect(consoleSpies.log.mock.calls.filter(([message]) => String(message).includes('timer started'))).toHaveLength(1);
-    expect(consoleSpies.log.mock.calls.filter(([message]) => String(message).includes('timer stopped'))).toHaveLength(1);
+    expect(consoleSpies.log.mock.calls.filter(([message]) => String(message).includes('timer started'))).toHaveLength(
+      1,
+    );
+    expect(consoleSpies.log.mock.calls.filter(([message]) => String(message).includes('timer stopped'))).toHaveLength(
+      1,
+    );
   });
 
   it('accepts the SQLite checkpoint modes and falls back to TRUNCATE for anything else', async () => {
