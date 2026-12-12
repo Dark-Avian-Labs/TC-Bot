@@ -9,6 +9,7 @@ if (preflight.status !== 0) {
 }
 
 const steps = [
+  { name: 'Env files', command: 'node scripts/ci/check-env-files.mjs' },
   { name: 'Formatting', command: 'pnpm run check-format' },
   { name: 'Lint', command: 'pnpm run lint' },
   { name: 'Typecheck', command: 'pnpm run typecheck' },
