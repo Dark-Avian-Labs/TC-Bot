@@ -46,7 +46,7 @@
     "oxfmt": "^0.83.0",
     "oxlint": "^1.98.0",
     "tsx": "^4.23.16",
-    "typescript": "^7.0.2",
+    "typescript": "^7.1.2",
     "vite": "^8.4.4",
     "vitest": "^5.1.2"
   },
@@ -54,5 +54,5 @@
     "node": ">=26.0.0",
     "pnpm": ">=12.0.0"
   },
-  "packageManager": "pnpm@12.29.0"
+  "packageManager": "pnpm@12.30.1"
 }
