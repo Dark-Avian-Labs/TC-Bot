@@ -1,5 +1,6 @@
 import {
   EmbedBuilder,
+  MessageFlags,
   SlashCommandBuilder,
   Colors,
   type ChatInputCommandInteraction,
@@ -13,7 +14,7 @@ import {
 } from '../../helper/constants.js';
 import { numberWithCommas } from '../../helper/formatters.js';
 import { formatHrDuration } from '../../helper/hrDuration.js';
-import { safeDeferReply } from '../../helper/safeDiscordResponse.js';
+import { safeInteractionReply } from '../../helper/safeDiscordResponse.js';
 import type { Command, GearCalculations } from '../../types/index.js';
 
 const gearcheck: Command = {
@@ -21,37 +22,48 @@ const gearcheck: Command = {
     .setName('gearcheck')
     .setDescription('Calculate stat at base and +10/13/20/30/40/50')
     .addNumberOption((option) =>
-      option.setName('stat').setDescription('Current stat amount').setRequired(true),
+      option
+        .setName('stat')
+        .setDescription('Current stat amount')
+        .setRequired(true)
+        .setMinValue(0.0001),
     )
     .addIntegerOption((option) =>
-      option.setName('level').setDescription('Current upgrade level').setRequired(true),
+      option
+        .setName('level')
+        .setDescription('Current upgrade level')
+        .setRequired(true)
+        .setMinValue(0)
+        .setMaxValue(VALIDATION.MAX_GEAR_LEVEL),
     ),
   examples: ['/gearcheck stat:120 level:20', '/gearcheck stat:85.5 level:10'],
 
   async execute(interaction: ChatInputCommandInteraction): Promise<void> {
     const startHr = process.hrtime.bigint();
-    await safeDeferReply(interaction);
 
     const statValue = interaction.options.getNumber('stat');
     const gearLevel = interaction.options.getInteger('level');
 
     if (!statValue || statValue <= 0) {
-      await interaction.editReply({
+      await safeInteractionReply(interaction, {
         content: 'Stat value must be greater than 0',
+        flags: MessageFlags.Ephemeral,
       });
       return;
     }
 
     if (gearLevel === null || gearLevel < 0) {
-      await interaction.editReply({
+      await safeInteractionReply(interaction, {
         content: 'Gear level cannot be negative',
+        flags: MessageFlags.Ephemeral,
       });
       return;
     }
 
     if (gearLevel > VALIDATION.MAX_GEAR_LEVEL) {
-      await interaction.editReply({
+      await safeInteractionReply(interaction, {
         content: `Gear level ${gearLevel} is unreasonably high (max expected: ${VALIDATION.MAX_GEAR_LEVEL}).`,
+        flags: MessageFlags.Ephemeral,
       });
       return;
     }
@@ -59,7 +71,7 @@ const gearcheck: Command = {
     const calculations = calculateGearStats(statValue, gearLevel);
     const embed = createGearEmbed(statValue, gearLevel, calculations, startHr);
 
-    await interaction.editReply({ embeds: [embed] });
+    await safeInteractionReply(interaction, { embeds: [embed] });
   },
 };
 

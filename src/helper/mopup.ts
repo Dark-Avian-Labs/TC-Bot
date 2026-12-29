@@ -1,6 +1,6 @@
 import { EmbedBuilder, Colors } from 'discord.js';
 
-import type { MopupInfo, MopupStatus } from '../types/index.js';
+import type { MopupInfo } from '../types/index.js';
 import { BOT_ICON_URL } from './constants.js';
 import { formatHrDuration } from './hrDuration.js';
 
@@ -70,11 +70,11 @@ function determineMopupStatus(
 }
 
 function formatTime(ms: number): string {
-  return new Date(Math.abs(ms)).toISOString().slice(11, 19);
-}
-
-function getMopupOpenLabel(status: MopupStatus): 'open' | 'closed' {
-  return status === 'ACTIVE' ? 'open' : 'closed';
+  const totalSeconds = Math.floor(Math.abs(ms) / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  return [hours, minutes, seconds].map((part) => String(part).padStart(2, '0')).join(':');
 }
 
 function buildMopupFields(mopupInfo: MopupInfo): { name: string; value: string }[] {
@@ -111,7 +111,6 @@ export {
   getMopupWindow,
   determineMopupStatus,
   formatTime,
-  getMopupOpenLabel,
   buildMopupEmbed,
   buildMopupAnnouncementEmbed,
 };

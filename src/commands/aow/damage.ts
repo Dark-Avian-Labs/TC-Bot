@@ -20,11 +20,17 @@ import { numberWithCommas } from '../../helper/formatters.js';
 import { formatHrDuration } from '../../helper/hrDuration.js';
 import {
   INTERACTION_EXEC_LOCK_TTL_MS,
-  safeDeferReply,
   safeInteractionReply,
 } from '../../helper/safeDiscordResponse.js';
-import { getSheetRowsCached } from '../../helper/sheetsCache.js';
-import { TroopRow, type Command, type ExtendedClient } from '../../types/index.js';
+import {
+  findPlayerTroopRows,
+  loadTroopRowsForCommand,
+  loadTroopRowsForSelect,
+  parseSheetNumber,
+  respondCommand,
+  respondSelect,
+} from '../../helper/troopSheet.js';
+import { TroopRow, type Command } from '../../types/index.js';
 
 type SelectStep = 'atk' | 'def';
 
@@ -86,16 +92,6 @@ interface DamageView {
   input: DamageInput;
   result: DamageResult;
   defenderHp: number | null;
-}
-
-interface SheetLoadOk {
-  ok: true;
-  rows: TroopRow[];
-}
-
-interface SheetLoadErr {
-  ok: false;
-  message: string;
 }
 
 const pendingCalcs = new Map<string, PendingDamageCalc>();
@@ -205,11 +201,9 @@ const damage: Command = {
       return;
     }
 
-    await safeDeferReply(interaction);
-
-    const loaded = await loadSheetRows(interaction.client as ExtendedClient);
+    const loaded = await loadTroopRowsForCommand(interaction, 'DAMAGE');
     if (!loaded.ok) {
-      await interaction.editReply({ content: loaded.message });
+      await respondCommand(interaction, { content: loaded.message });
       return;
     }
 
@@ -221,12 +215,12 @@ const damage: Command = {
 
     const outcome = resolveDamageOutcome(loaded.rows, pending);
     if (outcome.kind === 'error') {
-      await interaction.editReply({ content: outcome.message });
+      await respondCommand(interaction, { content: outcome.message });
       return;
     }
 
     if (outcome.kind === 'result') {
-      await interaction.editReply({
+      await respondCommand(interaction, {
         embeds: [createDamageEmbed(outcome.view, startHr)],
         components: [],
       });
@@ -234,7 +228,7 @@ const damage: Command = {
     }
 
     putPending(interaction.id, outcome.pending);
-    await interaction.editReply(buildSelectReply(interaction.id, outcome));
+    await respondCommand(interaction, buildSelectReply(interaction.id, outcome));
   },
 
   async handleSelect(interaction: StringSelectMenuInteraction): Promise<void> {
@@ -242,13 +236,13 @@ const damage: Command = {
     try {
       const parsedId = parseDamageCustomId(interaction.customId);
       if (!parsedId) {
-        await interaction.update({ content: 'Invalid selection.', components: [] });
+        await respondSelect(interaction, { content: 'Invalid selection.', components: [] });
         return;
       }
 
       const pending = getPending(parsedId.pendingId);
       if (!pending) {
-        await interaction.update({
+        await respondSelect(interaction, {
           content: 'This damage calculation expired. Run /damage again.',
           components: [],
         });
@@ -265,7 +259,7 @@ const damage: Command = {
 
       const selectedName = interaction.values?.[0];
       if (!selectedName) {
-        await interaction.update({ content: 'Invalid selection.', components: [] });
+        await respondSelect(interaction, { content: 'Invalid selection.', components: [] });
         return;
       }
 
@@ -275,23 +269,23 @@ const damage: Command = {
         pending.defenderName = selectedName;
       }
 
-      const loaded = await loadSheetRows(interaction.client as ExtendedClient);
+      const loaded = await loadTroopRowsForSelect(interaction, 'DAMAGE');
       if (!loaded.ok) {
         deletePending(parsedId.pendingId);
-        await interaction.update({ content: loaded.message, components: [] });
+        await respondSelect(interaction, { content: loaded.message, components: [] });
         return;
       }
 
       const outcome = resolveDamageOutcome(loaded.rows, pending);
       if (outcome.kind === 'error') {
         deletePending(parsedId.pendingId);
-        await interaction.update({ content: outcome.message, components: [] });
+        await respondSelect(interaction, { content: outcome.message, components: [] });
         return;
       }
 
       if (outcome.kind === 'result') {
         deletePending(parsedId.pendingId);
-        await interaction.update({
+        await respondSelect(interaction, {
           content: '',
           embeds: [createDamageEmbed(outcome.view, startHr)],
           components: [],
@@ -300,11 +294,11 @@ const damage: Command = {
       }
 
       putPending(parsedId.pendingId, outcome.pending);
-      await interaction.update(buildSelectReply(parsedId.pendingId, outcome));
+      await respondSelect(interaction, buildSelectReply(parsedId.pendingId, outcome));
     } catch (err) {
       console.error('[EVENT:DAMAGE] handleSelect failed:', err);
       try {
-        await interaction.update({
+        await respondSelect(interaction, {
           content: 'Failed to render selection.',
           components: [],
         });
@@ -379,22 +373,6 @@ function parseDamageOptions(
       crit: interaction.options.getBoolean('crit') ?? true,
     },
   };
-}
-
-async function loadSheetRows(client: ExtendedClient): Promise<SheetLoadOk | SheetLoadErr> {
-  const googleSheets = client.GoogleSheets;
-  if (!googleSheets) {
-    return { ok: false, message: 'Google Sheets is not available.' };
-  }
-
-  const sheetId = process.env.GOOGLE_SHEET_ID?.trim();
-  if (!sheetId) {
-    console.error('[DAMAGE] Missing GOOGLE_SHEET_ID: cannot call getSheetRowsCached.');
-    return { ok: false, message: 'Google Sheet is not configured (missing GOOGLE_SHEET_ID).' };
-  }
-
-  const rows = await getSheetRowsCached(googleSheets, sheetId);
-  return { ok: true, rows };
 }
 
 type DamageOutcome =
@@ -688,12 +666,7 @@ function deletePending(id: string): void {
 }
 
 function findTroopRows(rows: TroopRow[], tier: number, type: string): TroopRow[] {
-  return rows.filter(
-    (row) =>
-      String(row.get('troopTier')) === String(tier) &&
-      row.get('troopType') === type &&
-      row.get('isNPC') === 'N',
-  );
+  return findPlayerTroopRows(rows, tier, type);
 }
 
 function buildValidByNameMap(rows: TroopRow[], statKeys: readonly string[]): Map<string, TroopRow> {
@@ -713,17 +686,6 @@ function getTroopStat(row: TroopRow, keys: readonly string[]): number | null {
     if (parsed !== null) return parsed;
   }
   return null;
-}
-
-function parseSheetNumber(value: unknown): number | null {
-  if (value === null || value === undefined) return null;
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? value : null;
-  }
-  const raw = String(value).replace(/,/g, '').trim();
-  if (raw === '') return null;
-  const parsed = Number(raw);
-  return Number.isFinite(parsed) ? parsed : null;
 }
 
 function clamp(value: number, min: number, max: number): number {

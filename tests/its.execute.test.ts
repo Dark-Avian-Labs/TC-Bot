@@ -58,6 +58,24 @@ describe('/its execute', () => {
     expect(field.value).toBe('```\n- 750x Rifleman (T12 INF)\n- 75x Sniper (T12 WLK)\n- 15x Pilot (T12 AIR)```');
   });
 
+  it('replies directly without deferring when the sheet cache is already warm', async () => {
+    const { discord } = clientWith(troops);
+    const cold = createFakeInteraction({
+      options: { level: 30, leadership: 500_000, tier: 12 },
+      client: discord,
+    });
+    await its.execute(cold.interaction);
+    expect(cold.deferReply).toHaveBeenCalledOnce();
+
+    const warm = createFakeInteraction({
+      options: { level: 30, leadership: 500_000, tier: 12 },
+      client: discord,
+    });
+    await its.execute(warm.interaction);
+    expect(warm.deferReply).not.toHaveBeenCalled();
+    expect(warm.reply).toHaveBeenCalledOnce();
+  });
+
   it('scales the kill count by the target damage reduction', async () => {
     const { discord } = clientWith(troops);
     const { interaction, editReply } = createFakeInteraction({
@@ -105,12 +123,16 @@ describe('/its execute', () => {
     expect(valuesGet).not.toHaveBeenCalled();
   });
 
-  it('rejects missing leadership', async () => {
-    const { interaction, reply } = createFakeInteraction({ options: { level: 10, leadership: 0, tier: 12 } });
+  it('rejects missing or non-positive leadership', async () => {
+    const missing = createFakeInteraction({ options: { level: 10, leadership: null, tier: 12 } });
+    await its.execute(missing.interaction);
+    expect(lastCallArg(missing.reply)).toMatchObject({ content: 'Missing required parameters', flags: 64 });
 
-    await its.execute(interaction);
-
-    expect(lastCallArg(reply)).toMatchObject({ content: 'Missing required parameters', flags: 64 });
+    for (const leadership of [0, -100]) {
+      const invalid = createFakeInteraction({ options: { level: 10, leadership, tier: 12 } });
+      await its.execute(invalid.interaction);
+      expect(lastCallArg(invalid.reply)).toMatchObject({ content: 'Leadership must be at least 1.', flags: 64 });
+    }
   });
 
   it.each([0, 13])('rejects tier %s', async (tier) => {
@@ -153,13 +175,13 @@ describe('/its execute', () => {
       client: createFakeClient({ sheets: null }),
     });
     await its.execute(noSheets.interaction);
-    expect(lastCallArg(noSheets.editReply)).toEqual({ content: 'Google Sheets is not available.' });
+    expect(lastCallArg(noSheets.reply)).toMatchObject({ content: 'Google Sheets is not available.' });
 
     vi.stubEnv('GOOGLE_SHEET_ID', '');
     const { discord } = clientWith(troops);
     const noId = createFakeInteraction({ options: { level: 10, leadership: 1000, tier: 12 }, client: discord });
     await its.execute(noId.interaction);
-    expect(lastCallArg(noId.editReply)).toEqual({
+    expect(lastCallArg(noId.reply)).toMatchObject({
       content: 'Google Sheet is not configured (missing GOOGLE_SHEET_ID).',
     });
   });

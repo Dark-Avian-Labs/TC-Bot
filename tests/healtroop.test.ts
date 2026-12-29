@@ -24,11 +24,23 @@ describe('getModifier', () => {
 });
 
 describe('getOptimalModifier', () => {
-  it('returns next reachable discount tier', () => {
+  it('returns the current bracket modifier and its upper unit ceiling', () => {
     expect(getOptimalModifier(3501)).toEqual({ modifier: 0.25, units: -1 });
-    expect(getOptimalModifier(1000)).toEqual({ modifier: 0.22, units: 1501 });
-    expect(getOptimalModifier(500)).toEqual({ modifier: 0.17, units: 501 });
-    expect(getOptimalModifier(50)).toEqual({ modifier: 0.15, units: 201 });
+    expect(getOptimalModifier(1000)).toEqual({ modifier: 0.19, units: 1500 });
+    expect(getOptimalModifier(500)).toEqual({ modifier: 0.15, units: 500 });
+    expect(getOptimalModifier(50)).toEqual({ modifier: 0.1, units: 200 });
+  });
+
+  it('always targets the troop’s own bracket without stepping into the next tier', () => {
+    for (const units of [1, 50, 200, 201, 300, 500, 501, 900, 901, 1000, 1500, 1501, 3500]) {
+      const opt = getOptimalModifier(units);
+      expect(opt.modifier).toBe(getModifier(units));
+      expect(getModifier(opt.units)).toBe(opt.modifier);
+      expect(getModifier(opt.units + 1)).toBeGreaterThan(opt.modifier);
+      const optQty = Math.floor(opt.units / units);
+      expect(optQty).toBeGreaterThanOrEqual(1);
+      expect(getModifier(optQty * units)).toBe(opt.modifier);
+    }
   });
 });
 
@@ -38,15 +50,20 @@ describe('calculateResourceCost', () => {
     expect(calculateResourceCost('101', 1, 0.17)).toBe(18);
   });
 
-  it('returns null for missing or invalid numeric data', () => {
+  it('avoids floating-point ceil drift for integer percentage modifiers', () => {
+    expect(calculateResourceCost(10, 3, 0.1)).toBe(3);
+  });
+
+  it('returns null for missing, negative, or invalid numeric data', () => {
     expect(calculateResourceCost(null, 10, 0.25)).toBeNull();
     expect(calculateResourceCost(undefined, 10, 0.25)).toBeNull();
     expect(calculateResourceCost('', 10, 0.25)).toBeNull();
+    expect(calculateResourceCost('-5', 10, 0.25)).toBeNull();
     expect(calculateResourceCost('abc', 10, 0.25)).toBeNull();
   });
 
-  it('keeps parseInt semantics for decimal-like strings', () => {
-    expect(calculateResourceCost('100.9', 10, 0.25)).toBe(250);
+  it('preserves decimal base costs instead of truncating them', () => {
+    expect(calculateResourceCost('100.9', 10, 0.25)).toBe(253);
   });
 });
 
@@ -84,31 +101,45 @@ describe('calculateHealingCosts', () => {
     const costs = calculateHealingCosts(row, 50);
 
     expect(costs?.resources['foodCost']?.current).toBe(12500);
-    expect(costs?.resources['foodCost']?.optimal).toBe(7500);
+    expect(costs?.resources['foodCost']?.optimal).toBe(5000);
     expect(costs?.resources['partsCost']?.current).toBe(6250);
+    expect(costs?.resources['partsCost']?.optimal).toBe(2500);
   });
 
-  it('computes special costs in optimal chunks and enforces minimum 1 per chunk', () => {
-    const row = createMockRow({
+  it('computes special costs using full chunks and remainder without inflating zero costs', () => {
+    const unitOne = createMockRow({
       troopUnits: '100',
       smCost: '1',
     });
-    const costs = calculateHealingCosts(row, 50);
-    expect(costs?.special['smCost']).toEqual({ current: 13, optimal: 25 });
+    expect(calculateHealingCosts(unitOne, 50)?.special['smCost']).toEqual({
+      current: 13,
+      optimal: 25,
+    });
+
+    const multiChunk = createMockRow({
+      troopUnits: '100',
+      smCost: 10,
+      ucCost: 0,
+    });
+    const multiCosts = calculateHealingCosts(multiChunk, 5);
+    expect(multiCosts?.special['smCost']).toEqual({ current: 8, optimal: 5 });
+    expect(multiCosts?.special['ucCost']).toEqual({ current: 0, optimal: 0 });
   });
 
-  it('computes other stats: parseInt on cell values (truncates decimals), then ceil on v × troopAmount', () => {
+  it('preserves decimal other stats and avoids float ceil drift', () => {
     const row = createMockRow({
       troopUnits: '100',
       foodCost: '1',
       powerLost: '500.9',
       kePoints: '100',
+      hePoints: 0.14,
     });
 
-    const costs = calculateHealingCosts(row, 10);
+    const costs = calculateHealingCosts(row, 100);
 
-    expect(costs?.other['powerLost']).toBe(5000);
-    expect(costs?.other['kePoints']).toBe(1000);
+    expect(costs?.other['powerLost']).toBe(50090);
+    expect(costs?.other['kePoints']).toBe(10000);
+    expect(costs?.other['hePoints']).toBe(14);
   });
 
   it('sets hasData only when at least one cost bucket is present', () => {

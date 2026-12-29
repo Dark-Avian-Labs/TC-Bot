@@ -9,25 +9,50 @@ import {
 import { BOT_ICON_URL, VALIDATION } from '../../helper/constants.js';
 import { numberWithCommas } from '../../helper/formatters.js';
 import { formatHrDuration } from '../../helper/hrDuration.js';
-import { safeDeferReply, safeInteractionReply } from '../../helper/safeDiscordResponse.js';
-import { getSheetRowsCached } from '../../helper/sheetsCache.js';
-import { TroopRow, type Command, type KillResult, type ExtendedClient } from '../../types/index.js';
+import { safeInteractionReply } from '../../helper/safeDiscordResponse.js';
+import {
+  findPlayerTroopRows,
+  loadTroopRowsForCommand,
+  respondCommand,
+} from '../../helper/troopSheet.js';
+import { TroopRow, type Command, type KillResult } from '../../types/index.js';
+
+const MAX_EMBED_FIELD_VALUE = 1024;
+const MAX_EMBED_FIELDS = 25;
 
 const its: Command = {
   data: new SlashCommandBuilder()
     .setName('its')
     .setDescription('How many troops can I kill with Ignore Tier Suppression skills?')
     .addIntegerOption((option) =>
-      option.setName('level').setDescription('iTS Skill Level').setRequired(true),
+      option
+        .setName('level')
+        .setDescription('iTS Skill Level')
+        .setRequired(true)
+        .setMinValue(1)
+        .setMaxValue(VALIDATION.MAX_SKILL_LEVEL),
     )
     .addIntegerOption((option) =>
-      option.setName('leadership').setDescription('Leadership amount').setRequired(true),
+      option
+        .setName('leadership')
+        .setDescription('Leadership amount')
+        .setRequired(true)
+        .setMinValue(1),
     )
     .addIntegerOption((option) =>
-      option.setName('tier').setDescription('Target Tier').setRequired(true),
+      option
+        .setName('tier')
+        .setDescription('Target Tier')
+        .setRequired(true)
+        .setMinValue(VALIDATION.MIN_TIER)
+        .setMaxValue(VALIDATION.MAX_TIER),
     )
     .addIntegerOption((option) =>
-      option.setName('tdr').setDescription('Target Total Damage Reduction amount'),
+      option
+        .setName('tdr')
+        .setDescription('Target Total Damage Reduction amount')
+        .setMinValue(0)
+        .setMaxValue(100),
     ),
   examples: [
     '/its level:30 leadership:500000 tier:12',
@@ -50,9 +75,17 @@ const its: Command = {
       return;
     }
 
-    if (!leadership) {
+    if (leadership === null) {
       await safeInteractionReply(interaction, {
         content: 'Missing required parameters',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    if (leadership < 1) {
+      await safeInteractionReply(interaction, {
+        content: 'Leadership must be at least 1.',
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -70,30 +103,16 @@ const its: Command = {
       return;
     }
 
-    await safeDeferReply(interaction);
-
-    const googleSheets = (interaction.client as ExtendedClient).GoogleSheets;
-    if (!googleSheets) {
-      await interaction.editReply({
-        content: 'Google Sheets is not available.',
-      });
-      return;
-    }
-    const sheetId = process.env.GOOGLE_SHEET_ID?.trim();
-    if (!sheetId) {
-      console.error('[ITS] Missing GOOGLE_SHEET_ID: cannot call getSheetRowsCached.');
-      await interaction.editReply({
-        content: 'Google Sheet is not configured (missing GOOGLE_SHEET_ID).',
-      });
+    const loaded = await loadTroopRowsForCommand(interaction, 'ITS');
+    if (!loaded.ok) {
+      await respondCommand(interaction, { content: loaded.message });
       return;
     }
 
-    const rows = await getSheetRowsCached(googleSheets, sheetId);
-
-    const kills = calculateKills(rows, targetTier, skillLevel, leadership, tdr);
+    const kills = calculateKills(loaded.rows, targetTier, skillLevel, leadership, tdr);
 
     if (kills.length === 0) {
-      await interaction.editReply({
+      await respondCommand(interaction, {
         embeds: [
           new EmbedBuilder()
             .setColor(Colors.Red)
@@ -112,7 +131,7 @@ const its: Command = {
 
     const embed = createItsEmbed(leadership, skillLevel, tdr, kills, startHr);
 
-    await interaction.editReply({ embeds: [embed] });
+    await respondCommand(interaction, { embeds: [embed] });
   },
 };
 
@@ -125,9 +144,7 @@ function calculateKills(
 ): KillResult[] {
   const coef = VALIDATION.ITS_DAMAGE_COEFFICIENT * leadership * skillLevel * ((100 - tdr) / 100);
 
-  const matches = rows.filter(
-    (row) => String(row.get('troopTier')) === String(targetTier) && row.get('isNPC') === 'N',
-  );
+  const matches = findPlayerTroopRows(rows, targetTier);
 
   return matches
     .map((row): KillResult | null => {
@@ -167,6 +184,31 @@ function formatKillsList(kills: KillResult[]): string {
     .join('\n');
 }
 
+function chunkKillLines(lines: string[]): string[] {
+  const wrapperLength = '```\n```'.length;
+  const maxBodyLength = MAX_EMBED_FIELD_VALUE - wrapperLength;
+  const chunks: string[] = [];
+  let current = '';
+
+  for (const line of lines) {
+    const candidate = current ? `${current}\n${line}` : line;
+    if (candidate.length <= maxBodyLength) {
+      current = candidate;
+      continue;
+    }
+    if (current) {
+      chunks.push(current);
+      if (chunks.length >= MAX_EMBED_FIELDS) return chunks;
+    }
+    current = line.length <= maxBodyLength ? line : line.slice(0, maxBodyLength);
+  }
+
+  if (current && chunks.length < MAX_EMBED_FIELDS) {
+    chunks.push(current);
+  }
+  return chunks;
+}
+
 function createItsEmbed(
   leadership: number,
   skillLevel: number,
@@ -174,17 +216,23 @@ function createItsEmbed(
   kills: KillResult[],
   startHr: bigint,
 ): EmbedBuilder {
+  const heading =
+    `${numberWithCommas(leadership)} leadership with level ${skillLevel} ` +
+    `iTS skill vs ${tdr}% TDR can kill:`;
+  const lines = formatKillsList(kills).split('\n');
+  const chunks = chunkKillLines(lines);
+
   return new EmbedBuilder()
     .setColor(Colors.White)
     .setTitle('Ignore Tier Suppression')
-    .addFields({
-      name:
-        `${numberWithCommas(leadership)} leadership with level ${skillLevel} ` +
-        `iTS skill vs ${tdr}% TDR can kill:`,
-      value: `\`\`\`\n${formatKillsList(kills)}\`\`\``,
-    })
+    .addFields(
+      chunks.map((chunk, index) => ({
+        name: index === 0 ? heading : '\u200B',
+        value: `\`\`\`\n${chunk}\`\`\``,
+      })),
+    )
     .setFooter({ text: `via tc-bot - ${formatHrDuration(startHr)}`, iconURL: BOT_ICON_URL });
 }
 
 export default its;
-export { calculateKills };
+export { calculateKills, createItsEmbed };

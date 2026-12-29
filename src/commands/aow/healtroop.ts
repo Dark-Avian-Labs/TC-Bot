@@ -19,14 +19,16 @@ import {
 } from '../../helper/constants.js';
 import { numberWithCommas } from '../../helper/formatters.js';
 import { formatHrDuration } from '../../helper/hrDuration.js';
-import { safeDeferReply, safeInteractionReply } from '../../helper/safeDiscordResponse.js';
-import { getSheetRowsCached } from '../../helper/sheetsCache.js';
+import { safeInteractionReply } from '../../helper/safeDiscordResponse.js';
 import {
-  TroopRow,
-  type Command,
-  type HealingCosts,
-  type ExtendedClient,
-} from '../../types/index.js';
+  findPlayerTroopRows,
+  loadTroopRowsForCommand,
+  loadTroopRowsForSelect,
+  parseSheetNumber,
+  respondCommand,
+  respondSelect,
+} from '../../helper/troopSheet.js';
+import { TroopRow, type Command, type HealingCosts } from '../../types/index.js';
 
 interface RowCalc {
   row: TroopRow;
@@ -43,10 +45,20 @@ const healtroop: Command = {
     .setName('healtroop')
     .setDescription('Calculate cost to heal troops')
     .addIntegerOption((option) =>
-      option.setName('amount').setDescription('How many troops are injured').setRequired(true),
+      option
+        .setName('amount')
+        .setDescription('How many troops are injured')
+        .setRequired(true)
+        .setMinValue(1)
+        .setMaxValue(VALIDATION.MAX_TROOP_AMOUNT),
     )
     .addIntegerOption((option) =>
-      option.setName('tier').setDescription('Tier of the injured units').setRequired(true),
+      option
+        .setName('tier')
+        .setDescription('Tier of the injured units')
+        .setRequired(true)
+        .setMinValue(VALIDATION.MIN_TIER)
+        .setMaxValue(VALIDATION.MAX_TIER),
     )
     .addStringOption((option) =>
       option
@@ -78,7 +90,7 @@ const healtroop: Command = {
       return;
     }
 
-    if (!troopAmount || !troopType) {
+    if (troopAmount === null || !troopType) {
       await safeInteractionReply(interaction, {
         content: 'Missing required parameters',
         flags: MessageFlags.Ephemeral,
@@ -86,36 +98,30 @@ const healtroop: Command = {
       return;
     }
 
-    await safeDeferReply(interaction);
-
-    const googleSheets = (interaction.client as ExtendedClient).GoogleSheets;
-    if (!googleSheets) {
-      await interaction.editReply({
-        content: 'Google Sheets is not available.',
-      });
-      return;
-    }
-    const sheetId = process.env.GOOGLE_SHEET_ID?.trim();
-    if (!sheetId) {
-      console.error('[HEALTROOP] Missing GOOGLE_SHEET_ID: cannot call getSheetRowsCached.');
-      await interaction.editReply({
-        content: 'Google Sheet is not configured (missing GOOGLE_SHEET_ID).',
+    if (troopAmount < 1 || troopAmount > VALIDATION.MAX_TROOP_AMOUNT) {
+      await safeInteractionReply(interaction, {
+        content: `Amount must be between 1 and ${numberWithCommas(VALIDATION.MAX_TROOP_AMOUNT)}.`,
+        flags: MessageFlags.Ephemeral,
       });
       return;
     }
 
-    const rows = await getSheetRowsCached(googleSheets, sheetId);
+    const loaded = await loadTroopRowsForCommand(interaction, 'HEALTROOP');
+    if (!loaded.ok) {
+      await respondCommand(interaction, { content: loaded.message });
+      return;
+    }
 
-    const troopRows = findTroopRows(rows, troopTier, troopType);
+    const troopRows = findPlayerTroopRows(loaded.rows, troopTier, troopType);
     if (troopRows.length === 0) {
-      await interaction.editReply({ content: 'Troop data not found!' });
+      await respondCommand(interaction, { content: 'Troop data not found!' });
       return;
     }
 
     const validByName = buildValidByNameMap(troopRows, troopAmount);
 
     if (validByName.size === 0) {
-      await interaction.editReply({
+      await respondCommand(interaction, {
         content: 'No usable troop data found for that selection (rows are empty or missing costs).',
       });
       return;
@@ -165,7 +171,7 @@ const healtroop: Command = {
         ? `Showing first ${TRUNCATION_LIMITS.MAX_SELECT_OPTIONS} of ${validByName.size} troops.`
         : undefined;
 
-      await interaction.editReply({
+      await respondCommand(interaction, {
         content,
         embeds: [embed],
         components: [row],
@@ -191,7 +197,7 @@ const healtroop: Command = {
       startHr,
     );
 
-    await interaction.editReply({ embeds: [embed], components: [] });
+    await respondCommand(interaction, { embeds: [embed], components: [] });
   },
 
   async handleSelect(interaction: StringSelectMenuInteraction): Promise<void> {
@@ -213,39 +219,28 @@ const healtroop: Command = {
       }
 
       if (!Number.isFinite(troopTier) || !Number.isFinite(troopAmount) || !selectedName) {
-        await interaction.update({
+        await respondSelect(interaction, {
           content: 'Invalid selection.',
           components: [],
         });
         return;
       }
 
-      const googleSheets = (interaction.client as ExtendedClient).GoogleSheets;
-      if (!googleSheets) {
-        await interaction.update({
-          content: 'Google Sheets is not available.',
-          components: [],
-        });
-        return;
-      }
-      const sheetId = process.env.GOOGLE_SHEET_ID?.trim();
-      if (!sheetId) {
-        console.error('[HEALTROOP] Missing GOOGLE_SHEET_ID: cannot call getSheetRowsCached.');
-        await interaction.update({
-          content: 'Google Sheet is not configured (missing GOOGLE_SHEET_ID).',
+      const loaded = await loadTroopRowsForSelect(interaction, 'HEALTROOP');
+      if (!loaded.ok) {
+        await respondSelect(interaction, {
+          content: loaded.message,
           components: [],
         });
         return;
       }
 
-      const rows = await getSheetRowsCached(googleSheets, sheetId);
-
-      const troopRows = findTroopRows(rows, troopTier, troopType).filter(
+      const troopRows = findPlayerTroopRows(loaded.rows, troopTier, troopType).filter(
         (r) => String(r.get('troopName')) === String(selectedName),
       );
 
       if (troopRows.length === 0) {
-        await interaction.update({
+        await respondSelect(interaction, {
           content: 'No rows found for that troop name anymore.',
           components: [],
         });
@@ -261,7 +256,7 @@ const healtroop: Command = {
         .filter((x): x is RowCalc => x.calc !== null && x.calc.hasData);
 
       if (perRowCalcs.length === 0) {
-        await interaction.update({
+        await respondSelect(interaction, {
           content:
             'No usable troop data found for that selection (rows are empty or missing costs).',
           components: [],
@@ -281,7 +276,7 @@ const healtroop: Command = {
         startHr,
       );
 
-      await interaction.update({
+      await respondSelect(interaction, {
         content: '',
         embeds: [embed],
         components: [],
@@ -289,7 +284,7 @@ const healtroop: Command = {
     } catch (err) {
       console.error('[EVENT:HEALTROOP] handleSelect failed:', err);
       try {
-        await interaction.update({
+        await respondSelect(interaction, {
           content: 'Failed to render selection.',
           components: [],
         });
@@ -299,15 +294,6 @@ const healtroop: Command = {
     }
   },
 };
-
-function findTroopRows(rows: TroopRow[], tier: number, type: string): TroopRow[] {
-  return rows.filter(
-    (row) =>
-      String(row.get('troopTier')) === String(tier) &&
-      row.get('troopType') === type &&
-      row.get('isNPC') === 'N',
-  );
-}
 
 function buildValidByNameMap(rows: TroopRow[], troopAmount: number): Map<string, TroopRow[]> {
   const byName = new Map<string, TroopRow[]>();
@@ -333,11 +319,11 @@ function getModifier(totalUnits: number): number {
 
 function getOptimalModifier(troopUnits: number): ModifierResult {
   for (let i = 0; i < MODIFIER_THRESHOLDS.length - 1; i++) {
-    const current = MODIFIER_THRESHOLDS[i];
-    const next = MODIFIER_THRESHOLDS[i + 1];
+    const higher = MODIFIER_THRESHOLDS[i];
+    const bracket = MODIFIER_THRESHOLDS[i + 1];
 
-    if (troopUnits < current.units && troopUnits >= next.units) {
-      return { modifier: current.modifier, units: current.units };
+    if (troopUnits < higher.units && troopUnits >= bracket.units) {
+      return { modifier: bracket.modifier, units: higher.units - 1 };
     }
   }
 
@@ -346,7 +332,8 @@ function getOptimalModifier(troopUnits: number): ModifierResult {
   }
 
   const lowest = MODIFIER_THRESHOLDS[MODIFIER_THRESHOLDS.length - 1];
-  return { modifier: lowest.modifier, units: lowest.units };
+  const secondLowest = MODIFIER_THRESHOLDS[MODIFIER_THRESHOLDS.length - 2];
+  return { modifier: lowest.modifier, units: secondLowest.units - 1 };
 }
 
 function calculateResourceCost(
@@ -354,11 +341,12 @@ function calculateResourceCost(
   amount: number,
   modifier: number,
 ): number | null {
-  if (costString === null || costString === undefined) return null;
-  const raw = String(costString).replace(/,/g, '').trim();
-  if (raw === '') return null;
-  const baseCost = parseInt(raw, 10);
-  if (!Number.isFinite(baseCost)) return null;
+  const baseCost = parseSheetNumber(costString);
+  if (baseCost === null || baseCost < 0) return null;
+  const pct = Math.round(modifier * 100);
+  if (Math.abs(modifier * 100 - pct) < 1e-9) {
+    return Math.ceil((baseCost * amount * pct) / 100);
+  }
   return Math.ceil(baseCost * amount * modifier);
 }
 
@@ -397,24 +385,28 @@ function calculateHealingCosts(troopData: TroopRow, troopAmount: number): Healin
   });
 
   COST_TYPES.SPECIAL.forEach((type) => {
-    const cost = calculateResourceCost(troopData.get(type), troopAmount, modifier);
-    let optPerChunk = calculateResourceCost(troopData.get(type), 1, optimal.modifier);
-    if (cost !== null && optPerChunk !== null) {
-      if (optPerChunk < 1) optPerChunk = 1;
-      const chunks = optimal.units === -1 ? 1 : Math.ceil(troopAmount / optQty);
-      costs.special[type] = { current: cost, optimal: optPerChunk * chunks };
+    const raw = troopData.get(type);
+    const cost = calculateResourceCost(raw, troopAmount, modifier);
+    if (cost !== null) {
+      let optimalCost = cost;
+      if (optimal.units !== -1) {
+        const fullChunks = Math.floor(troopAmount / optQty);
+        const remainder = troopAmount % optQty;
+        const perFullChunk = calculateResourceCost(raw, optQty, optimal.modifier) ?? 0;
+        const remCost =
+          remainder > 0 ? (calculateResourceCost(raw, remainder, optimal.modifier) ?? 0) : 0;
+        optimalCost = fullChunks * perFullChunk + remCost;
+      }
+      costs.special[type] = { current: cost, optimal: optimalCost };
       costs.hasData = true;
     }
   });
 
   COST_TYPES.OTHER.forEach((type) => {
-    const value = troopData.get(type);
-    if (value) {
-      const v = parseInt(String(value).replace(/,/g, ''), 10);
-      if (Number.isFinite(v)) {
-        costs.other[type] = Math.ceil(v * troopAmount);
-        costs.hasData = true;
-      }
+    const v = parseSheetNumber(troopData.get(type));
+    if (v !== null && v > 0) {
+      costs.other[type] = Math.ceil(Number((v * troopAmount).toFixed(6)));
+      costs.hasData = true;
     }
   });
 

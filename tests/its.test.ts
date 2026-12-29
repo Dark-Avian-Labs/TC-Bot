@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { calculateKills } from '../src/commands/aow/its.js';
+import { calculateKills, createItsEmbed } from '../src/commands/aow/its.js';
 import { TroopRow } from '../src/types/index.js';
 import { createMockRow } from './helpers.js';
 
@@ -121,5 +121,28 @@ describe('calculateKills', () => {
     const kills = calculateKills(mockRows, 12, 30, 500000, 100);
 
     expect(kills).toEqual([]);
+  });
+});
+
+describe('createItsEmbed', () => {
+  it('splits long kill lists across multiple embed fields under 1024 characters', () => {
+    const kills = Array.from({ length: 40 }, (_, i) => ({
+      count: 1000 + i,
+      name: `Long Troop Variant Name ${String(i).padStart(2, '0')}`,
+      tier: 12,
+      type: 'INF',
+    }));
+
+    const embed = createItsEmbed(500_000, 30, 0, kills, process.hrtime.bigint()).toJSON();
+    const fields = embed.fields ?? [];
+
+    expect(fields.length).toBeGreaterThan(1);
+    expect(fields[0].name).toContain('500,000 leadership');
+    for (const field of fields.slice(1)) {
+      expect(field.name).toBe('\u200B');
+    }
+    for (const field of fields) {
+      expect(field.value.length).toBeLessThanOrEqual(1024);
+    }
   });
 });

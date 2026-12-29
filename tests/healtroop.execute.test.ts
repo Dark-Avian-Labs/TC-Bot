@@ -74,10 +74,46 @@ describe('/healtroop execute', () => {
     expect(cost.value).toContain('Food::  25,000');
     expect(cost.value).toContain('SM::    250');
     expect(cost.value).toContain('MC Heal::');
-    expect(cost.value).toContain('TIP: Heal 2x troops at a time to heal at 15% of training costs:');
-    expect(cost.value).toContain('Food::  15,000');
+    expect(cost.value).toContain('TIP: Heal 2x troops at a time to heal at 10% of training costs:');
+    expect(cost.value).toContain('Food::  10,000');
+    expect(cost.value).toContain('SM::    100');
     expect(lastCallArg<{ components: unknown[] }>(editReply).components).toEqual([]);
     expect(embed.fields).toHaveLength(2);
+  });
+
+  it('replies directly without deferring when the sheet cache is already warm', async () => {
+    const { discord } = clientWith([riflemanRow]);
+    const cold = createFakeInteraction({
+      options: { amount: 100, tier: 12, type: 'Infantry' },
+      client: discord,
+    });
+    await healtroop.execute(cold.interaction);
+    expect(cold.deferReply).toHaveBeenCalledOnce();
+
+    const warm = createFakeInteraction({
+      options: { amount: 50, tier: 12, type: 'Infantry' },
+      client: discord,
+    });
+    await healtroop.execute(warm.interaction);
+    expect(warm.deferReply).not.toHaveBeenCalled();
+    expect(warm.reply).toHaveBeenCalledOnce();
+  });
+
+  it('rejects negative troop amounts before touching the sheet', async () => {
+    const { discord, valuesGet } = clientWith([riflemanRow]);
+    const { interaction, reply, deferReply } = createFakeInteraction({
+      options: { amount: -5, tier: 12, type: 'Infantry' },
+      client: discord,
+    });
+
+    await healtroop.execute(interaction);
+
+    expect(lastCallArg(reply)).toMatchObject({
+      content: 'Amount must be between 1 and 1,000,000.',
+      flags: 64,
+    });
+    expect(deferReply).not.toHaveBeenCalled();
+    expect(valuesGet).not.toHaveBeenCalled();
   });
 
   it('rejects a tier outside 1-12 before talking to Discord or the sheet', async () => {
@@ -96,7 +132,6 @@ describe('/healtroop execute', () => {
 
   it.each([
     ['no amount', { amount: null, tier: 12, type: 'Infantry' }],
-    ['a zero amount', { amount: 0, tier: 12, type: 'Infantry' }],
     ['no type', { amount: 10, tier: 12, type: null }],
   ])('asks for the missing parameters when there is %s', async (_label, options) => {
     const { interaction, reply } = createFakeInteraction({ options });
@@ -107,27 +142,29 @@ describe('/healtroop execute', () => {
   });
 
   it('says so when the Google Sheets client never initialized', async () => {
-    const { interaction, editReply } = createFakeInteraction({
+    const { interaction, reply } = createFakeInteraction({
       options: { amount: 10, tier: 12, type: 'Infantry' },
       client: createFakeClient({ sheets: null }),
     });
 
     await healtroop.execute(interaction);
 
-    expect(lastCallArg(editReply)).toEqual({ content: 'Google Sheets is not available.' });
+    expect(lastCallArg(reply)).toMatchObject({ content: 'Google Sheets is not available.' });
   });
 
   it('says so when GOOGLE_SHEET_ID is not configured', async () => {
     vi.stubEnv('GOOGLE_SHEET_ID', '  ');
     const { discord, valuesGet } = clientWith([riflemanRow]);
-    const { interaction, editReply } = createFakeInteraction({
+    const { interaction, reply } = createFakeInteraction({
       options: { amount: 10, tier: 12, type: 'Infantry' },
       client: discord,
     });
 
     await healtroop.execute(interaction);
 
-    expect(lastCallArg(editReply)).toEqual({ content: 'Google Sheet is not configured (missing GOOGLE_SHEET_ID).' });
+    expect(lastCallArg(reply)).toMatchObject({
+      content: 'Google Sheet is not configured (missing GOOGLE_SHEET_ID).',
+    });
     expect(valuesGet).not.toHaveBeenCalled();
     expect(consoleSpies.error).toHaveBeenCalledWith(expect.stringContaining('Missing GOOGLE_SHEET_ID'));
   });
@@ -229,23 +266,33 @@ describe('/healtroop select menu', () => {
     { ...riflemanRow, troopName: 'Walker Beta', troopType: 'Walker', foodCost: 2000 },
   ];
 
-  it('shows the cost of the chosen troop and clears the menu', async () => {
+  it('defers a cold select menu, shows the chosen troop, and updates directly when warm', async () => {
     const { discord } = clientWith(walkers);
-    const { interaction, update } = createFakeInteraction({
+    const cold = createFakeInteraction({
       customId: 'healtroop:12|Walker|50|user-1',
       values: ['Walker Beta'],
       client: discord,
     });
 
-    await healtroop.handleSelect!(interaction as never);
+    await healtroop.handleSelect!(cold.interaction as never);
 
-    const payload = lastCallArg<{ content: string; components: unknown[] }>(update);
+    expect(cold.deferUpdate).toHaveBeenCalledOnce();
+    const payload = lastCallArg<{ content: string; components: unknown[] }>(cold.editReply);
     expect(payload.content).toBe('');
     expect(payload.components).toEqual([]);
-    const embed = lastEmbed(update);
+    const embed = lastEmbed(cold.editReply);
     expect(embed.title).toBe('Healing cost:');
     expect(fields(embed)[0].value).toContain('50x Walker Beta (T12 Walker)');
     expect(fields(embed)[1].value).toContain('Food::  25,000');
+
+    const warm = createFakeInteraction({
+      customId: 'healtroop:12|Walker|50|user-1',
+      values: ['Walker Beta'],
+      client: discord,
+    });
+    await healtroop.handleSelect!(warm.interaction as never);
+    expect(warm.deferUpdate).not.toHaveBeenCalled();
+    expect(warm.update).toHaveBeenCalledOnce();
   });
 
   it('only lets the user who ran the command choose', async () => {
@@ -266,28 +313,39 @@ describe('/healtroop select menu', () => {
     expect(update).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['a broken tier', 'healtroop:x|Walker|50|user-1', ['Walker Beta'], 'Invalid selection.'],
-    ['no selected value', 'healtroop:12|Walker|50|user-1', [], 'Invalid selection.'],
-    [
-      'a name that left the sheet',
-      'healtroop:12|Walker|50|user-1',
-      ['Gone'],
-      'No rows found for that troop name anymore.',
-    ],
-  ])('answers %s', async (_label, customId, values, content) => {
+  it('answers invalid custom ids and missing values without deferring', async () => {
     const { discord } = clientWith(walkers);
-    const { interaction, update } = createFakeInteraction({ customId, values, client: discord });
+    for (const [customId, values] of [
+      ['healtroop:x|Walker|50|user-1', ['Walker Beta']],
+      ['healtroop:12|Walker|50|user-1', []],
+    ] as [string, string[]][]) {
+      const { interaction, update } = createFakeInteraction({ customId, values, client: discord });
+      await healtroop.handleSelect!(interaction as never);
+      expect(lastCallArg(update)).toEqual({ content: 'Invalid selection.', components: [] });
+    }
+  });
+
+  it('answers a name that left the sheet after deferring on a cold cache', async () => {
+    const { discord } = clientWith(walkers);
+    const { interaction, deferUpdate, editReply } = createFakeInteraction({
+      customId: 'healtroop:12|Walker|50|user-1',
+      values: ['Gone'],
+      client: discord,
+    });
 
     await healtroop.handleSelect!(interaction as never);
 
-    expect(lastCallArg(update)).toEqual({ content, components: [] });
+    expect(deferUpdate).toHaveBeenCalledOnce();
+    expect(lastCallArg(editReply)).toEqual({
+      content: 'No rows found for that troop name anymore.',
+      components: [],
+    });
   });
 
   it('falls back to a plain message when the sheet read fails', async () => {
     const { discord, valuesGet } = clientWith(walkers);
     valuesGet.mockRejectedValue(new Error('quota exceeded'));
-    const { interaction, update } = createFakeInteraction({
+    const { interaction, deferUpdate, editReply } = createFakeInteraction({
       customId: 'healtroop:12|Walker|50|user-1',
       values: ['Walker Beta'],
       client: discord,
@@ -295,6 +353,7 @@ describe('/healtroop select menu', () => {
 
     await healtroop.handleSelect!(interaction as never);
 
-    expect(lastCallArg(update)).toEqual({ content: 'Failed to render selection.', components: [] });
+    expect(deferUpdate).toHaveBeenCalledOnce();
+    expect(lastCallArg(editReply)).toEqual({ content: 'Failed to render selection.', components: [] });
   });
 });

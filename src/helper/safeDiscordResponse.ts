@@ -63,27 +63,14 @@ export async function safeInteractionReply(
   }
 
   const response = await interaction.reply({ ...normalized, withResponse: true });
-  const sent = resolveInteractionMessage(response);
-  if (sent && interactionAllowsHistoryScan(interaction)) {
-    await dedupeBotResponse(sent, interactionScope(interaction));
-  }
-  return sent;
+  return resolveInteractionMessage(response);
 }
 
 export async function safeDeferReply(
   interaction: ChatInputCommandInteraction,
   options?: Parameters<ChatInputCommandInteraction['deferReply']>[0],
 ): Promise<void> {
-  if (options && isEphemeral(options.flags)) {
-    await interaction.deferReply(options);
-    return;
-  }
-
-  const response = await interaction.deferReply({ ...options, withResponse: true });
-  const sent = resolveInteractionMessage(response);
-  if (sent && interactionAllowsHistoryScan(interaction)) {
-    await dedupeBotResponse(sent, interactionScope(interaction));
-  }
+  await interaction.deferReply(options);
 }
 
 export async function safeInteractionFollowUp(

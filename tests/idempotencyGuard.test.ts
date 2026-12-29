@@ -58,6 +58,14 @@ describe('isDuplicateEventId', () => {
     expect(guard.isDuplicateEventId('bulk:0')).toBe(true);
     expect(guard.isDuplicateEventId('bulk:4999')).toBe(false);
   });
+
+  it('evicts the oldest live id once MAX_ENTRIES is exceeded', () => {
+    for (let i = 0; i < 5_000; i++) guard.isDuplicateEventId(`live:${i}`, 60_000);
+    expect(guard.isDuplicateEventId('live:5000', 60_000)).toBe(false);
+
+    expect(guard.isDuplicateEventId('live:0', 60_000)).toBe(false);
+    expect(guard.isDuplicateEventId('live:4999', 60_000)).toBe(true);
+  });
 });
 
 describe('cleanup timer', () => {

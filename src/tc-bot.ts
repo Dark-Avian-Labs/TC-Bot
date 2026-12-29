@@ -27,10 +27,17 @@ import { stopIdempotencyCleanup } from './helper/idempotencyGuard.js';
 import { isTransientNetworkError } from './helper/logError.js';
 import { calculateMopupTiming, buildMopupAnnouncementEmbed } from './helper/mopup.js';
 import { safeChannelSend } from './helper/safeDiscordResponse.js';
-import { getSheetRowsCached, registerSheetTitle } from './helper/sheetsCache.js';
+import {
+  SHEET_REQUEST_TIMEOUT_MS,
+  clearAllSheetCache,
+  configureSheetSnapshotStore,
+  getSheetRowsCached,
+  registerSheetTitle,
+  seedSheetCacheFromSnapshot,
+} from './helper/sheetsCache.js';
 import * as usageTracker from './helper/usageTracker.js';
 import { createAppSentinelAgent, waitForSentinelExit } from './sentinelAgent.js';
-import type { Command, ExtendedClient, GoogleSheetsClient } from './types/index.js';
+import type { Command, ExtendedClient, GoogleSheetsClient, MopupStatus } from './types/index.js';
 
 declare module 'discord.js' {
   interface Client {
@@ -122,6 +129,9 @@ process.on('uncaughtException', (error) => {
 let isShuttingDown = false;
 let mopupTimer: NodeJS.Timeout | null = null;
 let mopupUpdateInProgress = false;
+let mopupAnnounceInProgress = false;
+let mopupLastKnownStatus: MopupStatus | null = null;
+let mopupNextChannelUpdateAtMs = 0;
 let mopupUpdateStartedAtMs = 0;
 let mopupLastLockWarnAtMs = 0;
 const MOPUP_SCHEDULER_STATE_KEY = 'mopup:scheduler';
@@ -203,6 +213,9 @@ async function gracefulShutdown(signal?: string, crash?: unknown): Promise<void>
     debugLogger.step('SHUTDOWN', 'Stopping idempotency cleanup timer');
     stopIdempotencyCleanup();
 
+    debugLogger.step('SHUTDOWN', 'Clearing sheet cache timers');
+    clearAllSheetCache();
+
     try {
       debugLogger.step('SHUTDOWN', 'Stopping WAL checkpoint');
       usageTracker.stopWALCheckpoint();
@@ -258,33 +271,63 @@ async function initializeGoogleSheets(): Promise<void> {
     spreadsheetId: getSpreadsheetId(),
   };
 
-  debugLogger.step('GOOGLE_SHEETS', 'Fetching spreadsheet metadata');
-  const response = await sheetsApi.spreadsheets.get({
-    spreadsheetId: getSpreadsheetId(),
-    includeGridData: false,
+  configureSheetSnapshotStore({
+    load: usageTracker.loadSheetSnapshot,
+    save: usageTracker.saveSheetSnapshot,
   });
 
-  const title = response.data.properties?.title || 'Unknown';
   const sheetId = process.env.GOOGLE_SHEET_ID?.trim();
+  const configuredSheetName = process.env.GOOGLE_SHEET_NAME?.trim();
+  let title = configuredSheetName || 'Unknown';
 
-  if (sheetId) {
-    const targetSheet = (response.data.sheets || []).find(
-      (s) => String(s.properties?.sheetId) === sheetId,
+  if (sheetId && configuredSheetName) {
+    registerSheetTitle(client.GoogleSheets, sheetId, configuredSheetName);
+  } else {
+    debugLogger.step('GOOGLE_SHEETS', 'Fetching spreadsheet metadata');
+    const response = await sheetsApi.spreadsheets.get(
+      {
+        spreadsheetId: getSpreadsheetId(),
+        includeGridData: false,
+        fields: 'properties.title,sheets(properties(sheetId,title))',
+      },
+      { timeout: SHEET_REQUEST_TIMEOUT_MS },
     );
-    if (targetSheet?.properties?.title) {
-      registerSheetTitle(client.GoogleSheets, sheetId, targetSheet.properties.title);
-    } else {
-      debugLogger.warn('GOOGLE_SHEETS', 'Configured sheet ID not found in spreadsheet', {
-        configuredSheetId: sheetId,
-        availableSheetIds: (response.data.sheets || []).map((s) => s.properties?.sheetId),
-      });
+
+    title = response.data.properties?.title || 'Unknown';
+
+    if (sheetId) {
+      const targetSheet = (response.data.sheets || []).find(
+        (s) => String(s.properties?.sheetId) === sheetId,
+      );
+      if (targetSheet?.properties?.title) {
+        registerSheetTitle(client.GoogleSheets, sheetId, targetSheet.properties.title);
+      } else {
+        debugLogger.warn('GOOGLE_SHEETS', 'Configured sheet ID not found in spreadsheet', {
+          configuredSheetId: sheetId,
+          availableSheetIds: (response.data.sheets || []).map((s) => s.properties?.sheetId),
+        });
+      }
     }
   }
 
-  debugLogger.step('GOOGLE_SHEETS', 'Prefetching sheet rows to warm cache', {
-    sheetId,
-  });
   if (sheetId) {
+    const seededCount = seedSheetCacheFromSnapshot(client.GoogleSheets, sheetId);
+    if (seededCount > 0) {
+      console.log(
+        `[BOOT] Seeded Google Sheet cache from local snapshot (${seededCount} rows); refreshing in background.`,
+      );
+      console.log('[BOOT] Loaded Google Sheet:', title);
+      debugLogger.info('GOOGLE_SHEETS', 'Google Sheets seeded from snapshot', {
+        title,
+        spreadsheetId: getSpreadsheetId(),
+        seededCount,
+      });
+      return;
+    }
+
+    debugLogger.step('GOOGLE_SHEETS', 'Prefetching sheet rows to warm cache', {
+      sheetId,
+    });
     await getSheetRowsCached(client.GoogleSheets, sheetId);
   }
   console.log('[BOOT] Prefetched Google Sheet rows to warm cache.');
@@ -446,6 +489,10 @@ function startMopupTimer(): void {
 
 function syncMopupStatusOnStartup(): void {
   const mopupInfo = calculateMopupTiming();
+  mopupLastKnownStatus = mopupInfo.status;
+  mopupNextChannelUpdateAtMs =
+    Date.now() +
+    usageTracker.getMopupUpdateWaitMs(MOPUP_SCHEDULER_STATE_KEY, TIMERS.MOPUP_INTERVAL_MS);
   const synced = usageTracker.setMopupLastKnownStatus(mopupInfo.status);
   if (!synced) {
     debugLogger.warn('MOPUP', 'Failed to sync mopup status on startup', {
@@ -470,10 +517,15 @@ async function tryAnnounceMopupStatusChange(
   }
 
   const lastStatus = lastStatusResult.status;
-  if (lastStatus === mopupInfo.status) return;
+  if (lastStatus === mopupInfo.status) {
+    mopupLastKnownStatus = mopupInfo.status;
+    return;
+  }
 
   if (!lastStatus) {
-    if (!usageTracker.setMopupLastKnownStatus(mopupInfo.status)) {
+    if (usageTracker.setMopupLastKnownStatus(mopupInfo.status)) {
+      mopupLastKnownStatus = mopupInfo.status;
+    } else {
       debugLogger.warn('MOPUP', 'Failed to initialize mopup status without announcement', {
         status: mopupInfo.status,
       });
@@ -537,6 +589,7 @@ async function tryAnnounceMopupStatusChange(
       channelId: channel.id,
       currentStatus: mopupInfo.status,
     });
+    mopupLastKnownStatus = mopupInfo.status;
     usageTracker.setMopupLastKnownStatus(mopupInfo.status);
     return;
   }
@@ -548,6 +601,7 @@ async function tryAnnounceMopupStatusChange(
     });
     return;
   }
+  mopupLastKnownStatus = mopupInfo.status;
   debugLogger.info('MOPUP', 'Posted mopup status announcement', {
     status: mopupInfo.status,
     channelId: channel.id,
@@ -559,6 +613,34 @@ function getMopupChannelStateKey(channelId: string): string {
 }
 
 async function runMopupUpdateIfDue(trigger: 'startup' | 'timer'): Promise<void> {
+  const mopupInfo = calculateMopupTiming();
+
+  if (
+    trigger === 'timer' &&
+    process.env.CHANNEL_ID3 &&
+    mopupInfo.status !== mopupLastKnownStatus &&
+    !mopupAnnounceInProgress
+  ) {
+    mopupAnnounceInProgress = true;
+    try {
+      await tryAnnounceMopupStatusChange(mopupInfo);
+    } catch (error) {
+      if (isTransientNetworkError(error)) {
+        debugLogger.warn(
+          'MOPUP',
+          'Mopup announcement skipped: Discord API unreachable (will retry)',
+          { error: error as Error },
+        );
+      } else {
+        debugLogger.error('MOPUP', 'Failed to post mopup status announcement', {
+          error: error as Error,
+        });
+      }
+    } finally {
+      mopupAnnounceInProgress = false;
+    }
+  }
+
   if (mopupUpdateInProgress) {
     if (trigger === 'timer') {
       const now = Date.now();
@@ -576,10 +658,8 @@ async function runMopupUpdateIfDue(trigger: 'startup' | 'timer'): Promise<void> 
     return;
   }
 
-  const waitMs = usageTracker.getMopupUpdateWaitMs(
-    MOPUP_SCHEDULER_STATE_KEY,
-    TIMERS.MOPUP_INTERVAL_MS,
-  );
+  const now = Date.now();
+  const waitMs = mopupNextChannelUpdateAtMs - now;
   if (waitMs > 0) {
     if (trigger === 'startup') {
       debugLogger.info('MOPUP', 'Skipping startup mopup update: cooldown still active', {
@@ -590,14 +670,15 @@ async function runMopupUpdateIfDue(trigger: 'startup' | 'timer'): Promise<void> 
   }
 
   mopupUpdateInProgress = true;
-  mopupUpdateStartedAtMs = Date.now();
+  mopupUpdateStartedAtMs = now;
   mopupLastLockWarnAtMs = 0;
   debugLogger.step('MOPUP', 'Mopup update due, running channel refresh', {
     trigger,
   });
   try {
-    const updatedChannelIds = await updateMopupChannels();
+    const updatedChannelIds = await updateMopupChannels(mopupInfo);
     usageTracker.setMopupUpdateTimestamp(MOPUP_SCHEDULER_STATE_KEY);
+    mopupNextChannelUpdateAtMs = Date.now() + TIMERS.MOPUP_INTERVAL_MS;
     debugLogger.info('MOPUP', 'Persisted mopup scheduler timestamp', {
       trigger,
       updatedChannelCount: updatedChannelIds.length,
@@ -646,31 +727,15 @@ function waitForClientReady(timeoutMs = 30000): Promise<void> {
   });
 }
 
-async function updateMopupChannels(): Promise<string[]> {
+async function updateMopupChannels(
+  mopupInfo: ReturnType<typeof calculateMopupTiming>,
+): Promise<string[]> {
   debugLogger.step('MOPUP', 'Running mopup refresh');
   const updatedChannelIds: string[] = [];
-  debugLogger.debug('MOPUP', 'Calculating mopup timing');
-  const mopupInfo = calculateMopupTiming();
   debugLogger.debug('MOPUP', 'Mopup timing calculated', {
     status: mopupInfo.status,
     time: mopupInfo.time,
   });
-
-  try {
-    await tryAnnounceMopupStatusChange(mopupInfo);
-  } catch (error) {
-    if (isTransientNetworkError(error)) {
-      debugLogger.warn(
-        'MOPUP',
-        'Mopup announcement skipped: Discord API unreachable (will retry)',
-        { error: error as Error },
-      );
-    } else {
-      debugLogger.error('MOPUP', 'Failed to post mopup status announcement', {
-        error: error as Error,
-      });
-    }
-  }
 
   if (!process.env.CHANNEL_ID1 || !process.env.CHANNEL_ID2) {
     return updatedChannelIds;

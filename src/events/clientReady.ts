@@ -49,6 +49,7 @@ const clientReady: Event = {
         latency: `${latency}ms`,
       });
     }, TIMERS.LATENCY_MONITOR_INTERVAL_MS);
+    latencyTimer.unref?.();
   },
 };
 

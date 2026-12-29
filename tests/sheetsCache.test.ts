@@ -1,12 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { cachedSheetRows } from '../src/helper/metrics.js';
 import {
+  SHEET_REQUEST_TIMEOUT_MS,
   clearAllSheetCache,
   computeProactiveRefreshDelayMs,
+  configureSheetSnapshotStore,
   getCacheStats,
   getSheetRowsCached,
   invalidateSheetCache,
+  peekCachedSheetRows,
   registerSheetTitle,
+  seedSheetCacheFromSnapshot,
+  type SheetSnapshotStore,
 } from '../src/helper/sheetsCache.js';
 import { createFakeSheetsClient, silenceConsole } from './fakes.js';
 
@@ -48,6 +54,7 @@ describe('getSheetRowsCached', () => {
   });
 
   afterEach(() => {
+    configureSheetSnapshotStore(null);
     clearAllSheetCache();
     vi.useRealTimers();
     vi.unstubAllEnvs();
@@ -63,12 +70,22 @@ describe('getSheetRowsCached', () => {
       ['Rifleman', 12],
       ['Sniper', 11],
     ]);
-    expect(get).toHaveBeenCalledWith({ spreadsheetId: client.spreadsheetId, includeGridData: false });
-    expect(valuesGet).toHaveBeenCalledWith({
-      spreadsheetId: client.spreadsheetId,
-      range: "'Troops'",
-      valueRenderOption: 'UNFORMATTED_VALUE',
-    });
+    expect(get).toHaveBeenCalledWith(
+      {
+        spreadsheetId: client.spreadsheetId,
+        includeGridData: false,
+        fields: 'properties.title,sheets(properties(sheetId,title))',
+      },
+      { timeout: SHEET_REQUEST_TIMEOUT_MS },
+    );
+    expect(valuesGet).toHaveBeenCalledWith(
+      {
+        spreadsheetId: client.spreadsheetId,
+        range: "'Troops'",
+        valueRenderOption: 'UNFORMATTED_VALUE',
+      },
+      { timeout: SHEET_REQUEST_TIMEOUT_MS },
+    );
   });
 
   it('escapes single quotes in the tab title', async () => {
@@ -76,7 +93,9 @@ describe('getSheetRowsCached', () => {
 
     await getSheetRowsCached(client, SHEET_ID);
 
-    expect(valuesGet).toHaveBeenCalledWith(expect.objectContaining({ range: "'Bob''s Troops'" }));
+    expect(valuesGet).toHaveBeenCalledWith(expect.objectContaining({ range: "'Bob''s Troops'" }), {
+      timeout: SHEET_REQUEST_TIMEOUT_MS,
+    });
   });
 
   it('pads short rows with empty strings and returns no rows for an empty tab', async () => {
@@ -182,6 +201,94 @@ describe('getSheetRowsCached', () => {
     expect(valuesGet).toHaveBeenCalledTimes(2);
   });
 
+  it('retries proactive refresh with backoff after a failure and recovers without a user read', async () => {
+    const consoleSpies = silenceConsole();
+    const { client, valuesGet } = sheetOf([HEADERS, ['Old', 1]]);
+    await getSheetRowsCached(client, SHEET_ID, 300_000);
+
+    valuesGet.mockRejectedValueOnce(new Error('temporary outage'));
+    await vi.advanceTimersByTimeAsync(computeProactiveRefreshDelayMs(300_000));
+    expect(valuesGet).toHaveBeenCalledTimes(2);
+    expect(consoleSpies.error).toHaveBeenCalledWith('[SHEETS:CACHE] Background refresh failed:', expect.any(Error));
+
+    valuesGet.mockResolvedValueOnce({ data: { values: [HEADERS, ['Recovered', 2]] } });
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(valuesGet).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(valuesGet).toHaveBeenCalledTimes(3);
+    const [fresh] = peekCachedSheetRows(client, SHEET_ID, 300_000) ?? [];
+    expect(fresh.get('troopName')).toBe('Recovered');
+  });
+
+  it('peeks synchronously when warm and triggers a background refresh when stale', async () => {
+    const { client, valuesGet } = sheetOf([HEADERS, ['Old', 1]]);
+    expect(peekCachedSheetRows(client, SHEET_ID, 1_000)).toBeNull();
+
+    const loaded = await getSheetRowsCached(client, SHEET_ID, 1_000);
+    expect(peekCachedSheetRows(client, SHEET_ID, 1_000)).toBe(loaded);
+    expect(valuesGet).toHaveBeenCalledTimes(1);
+
+    valuesGet.mockResolvedValueOnce({ data: { values: [HEADERS, ['New', 2]] } });
+    vi.advanceTimersByTime(1_500);
+
+    expect(peekCachedSheetRows(client, SHEET_ID, 1_000)).toBe(loaded);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(valuesGet).toHaveBeenCalledTimes(2);
+    expect(peekCachedSheetRows(client, SHEET_ID, 1_000)?.[0].get('troopName')).toBe('New');
+  });
+
+  it('seeds rows from a snapshot store, refreshes in background, and saves refreshed rows', async () => {
+    const saved: Array<{ key: string; headers: string[]; rows: unknown[][] }> = [];
+    const store: SheetSnapshotStore = {
+      load: () => ({
+        headers: HEADERS,
+        rows: [['Cached', 12]],
+        updatedAtMs: 1_000,
+      }),
+      save: (key, headers, rows) => {
+        saved.push({ key, headers, rows });
+        return true;
+      },
+    };
+    configureSheetSnapshotStore(store);
+    const { client, valuesGet } = sheetOf([HEADERS, ['Fresh', 12], ['Bonus', 11]]);
+
+    const count = seedSheetCacheFromSnapshot(client, SHEET_ID, 300_000);
+
+    expect(count).toBe(1);
+    expect(peekCachedSheetRows(client, SHEET_ID)?.[0].get('troopName')).toBe('Cached');
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(valuesGet).toHaveBeenCalledTimes(1);
+    expect(peekCachedSheetRows(client, SHEET_ID)).toHaveLength(2);
+    expect(saved).toEqual([
+      {
+        key: `${client.spreadsheetId}:${SHEET_ID}`,
+        headers: HEADERS,
+        rows: [
+          ['Fresh', 12],
+          ['Bonus', 11],
+        ],
+      },
+    ]);
+  });
+
+  it('reports the total cached row count in the PM2 metric', async () => {
+    const metricSpy = vi.spyOn(cachedSheetRows, 'set');
+    const a = sheetOf([HEADERS, ['A', 1], ['B', 2]]);
+    const b = sheetOf([HEADERS, ['C', 3]]);
+
+    await getSheetRowsCached(a.client, SHEET_ID);
+    expect(metricSpy).toHaveBeenLastCalledWith(2);
+
+    await getSheetRowsCached(b.client, SHEET_ID);
+    expect(metricSpy).toHaveBeenLastCalledWith(3);
+
+    invalidateSheetCache(SHEET_ID, a.client);
+    expect(metricSpy).toHaveBeenLastCalledWith(1);
+  });
+
   it.each([
     ['a negative value', -5, 300_000],
     ['NaN', Number.NaN, 300_000],
@@ -205,7 +312,9 @@ describe('getSheetRowsCached', () => {
       await getSheetRowsCached(client, SHEET_ID);
 
       expect(get).not.toHaveBeenCalled();
-      expect(valuesGet).toHaveBeenCalledWith(expect.objectContaining({ range: "'Registered'" }));
+      expect(valuesGet).toHaveBeenCalledWith(expect.objectContaining({ range: "'Registered'" }), {
+        timeout: SHEET_REQUEST_TIMEOUT_MS,
+      });
     });
 
     it('prefers GOOGLE_SHEET_NAME over a metadata lookup', async () => {
@@ -215,7 +324,9 @@ describe('getSheetRowsCached', () => {
       await getSheetRowsCached(client, SHEET_ID);
 
       expect(get).not.toHaveBeenCalled();
-      expect(valuesGet).toHaveBeenCalledWith(expect.objectContaining({ range: "'From Env'" }));
+      expect(valuesGet).toHaveBeenCalledWith(expect.objectContaining({ range: "'From Env'" }), {
+        timeout: SHEET_REQUEST_TIMEOUT_MS,
+      });
     });
 
     it('fails clearly when the configured tab id is not in the spreadsheet', async () => {

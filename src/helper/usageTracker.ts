@@ -44,6 +44,7 @@ let flushTimer: NodeJS.Timeout | null = null;
 let isFlushing = false;
 
 let insertStmt: Statement | null = null;
+let insertBatchTx: Database.Transaction<(rows: UsageQueueItem[]) => void> | null = null;
 let totalsStmt: Statement | null = null;
 let topCommandsStmt: Statement | null = null;
 let cleanupStmt: Statement | null = null;
@@ -51,6 +52,8 @@ let upsertMopupStateStmt: Statement | null = null;
 let getMopupStateStmt: Statement | null = null;
 let upsertMopupKvStmt: Statement | null = null;
 let getMopupKvStmt: Statement | null = null;
+let upsertSheetSnapshotStmt: Statement | null = null;
+let getSheetSnapshotStmt: Statement | null = null;
 let acquireEventLockStmt: Statement | null = null;
 let cleanupExpiredEventLocksStmt: Statement | null = null;
 let droppedUsageEvents = 0;
@@ -95,7 +98,7 @@ function initDb(): void {
 
   db.pragma('journal_mode = WAL');
   db.pragma('synchronous = NORMAL');
-  db.pragma('wal_autocheckpoint = 10');
+  db.pragma('wal_autocheckpoint = 1000');
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS command_usage (
@@ -130,6 +133,15 @@ function initDb(): void {
     );
   `);
 
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS sheet_cache_snapshot (
+      key TEXT PRIMARY KEY,
+      headers_json TEXT NOT NULL,
+      rows_json TEXT NOT NULL,
+      updated_at_ms INTEGER NOT NULL
+    );
+  `);
+
   db.exec('CREATE INDEX IF NOT EXISTS idx_usage_created_at ON command_usage(created_at);');
   db.exec('CREATE INDEX IF NOT EXISTS idx_usage_cmd ON command_usage(command_name);');
 
@@ -139,6 +151,18 @@ function initDb(): void {
     VALUES
       (@command_name, @user_id, @guild_id, @success, @error_message)
   `);
+
+  insertBatchTx = db.transaction((rows: UsageQueueItem[]) => {
+    for (const row of rows) {
+      insertStmt?.run({
+        command_name: row.command_name,
+        user_id: row.user_id,
+        guild_id: row.guild_id,
+        success: row.success,
+        error_message: row.error_message,
+      });
+    }
+  });
 
   totalsStmt = db.prepare(`
     SELECT
@@ -184,6 +208,21 @@ function initDb(): void {
   getMopupKvStmt = db.prepare(`
     SELECT value
     FROM mopup_kv_state
+    WHERE key = ?
+  `);
+
+  upsertSheetSnapshotStmt = db.prepare(`
+    INSERT INTO sheet_cache_snapshot (key, headers_json, rows_json, updated_at_ms)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET
+      headers_json = excluded.headers_json,
+      rows_json = excluded.rows_json,
+      updated_at_ms = excluded.updated_at_ms
+  `);
+
+  getSheetSnapshotStmt = db.prepare(`
+    SELECT headers_json, rows_json, updated_at_ms
+    FROM sheet_cache_snapshot
     WHERE key = ?
   `);
 
@@ -256,20 +295,9 @@ function flushUsageQueue(): void {
 
   try {
     initDb();
-    if (!insertStmt || batch.length === 0) return;
+    if (!insertBatchTx || batch.length === 0) return;
 
-    const tx = db?.transaction((rows: UsageQueueItem[]) => {
-      for (const row of rows) {
-        insertStmt?.run({
-          command_name: row.command_name,
-          user_id: row.user_id,
-          guild_id: row.guild_id,
-          success: row.success,
-          error_message: row.error_message,
-        });
-      }
-    });
-    tx?.(batch);
+    insertBatchTx(batch);
   } catch (err) {
     console.error('[USAGE:SQLite] Failed to flush command usage batch:', err);
 
@@ -445,9 +473,63 @@ export function tryAcquireEventLock(key: string, ttlMs: number, nowMs = Date.now
   }
 }
 
+export interface SheetSnapshot {
+  headers: string[];
+  rows: unknown[][];
+  updatedAtMs: number;
+}
+
+export function saveSheetSnapshot(
+  key: string,
+  headers: string[],
+  rows: unknown[][],
+  updatedAtMs = Date.now(),
+): boolean {
+  try {
+    initDb();
+    if (!upsertSheetSnapshotStmt) return false;
+    upsertSheetSnapshotStmt.run(
+      String(key),
+      JSON.stringify(headers),
+      JSON.stringify(rows),
+      Math.floor(updatedAtMs),
+    );
+    return true;
+  } catch (e) {
+    console.error('[USAGE:SQLite] Failed to save sheet snapshot:', e);
+    return false;
+  }
+}
+
+export function loadSheetSnapshot(key: string): SheetSnapshot | null {
+  try {
+    initDb();
+    if (!getSheetSnapshotStmt) return null;
+    const row = getSheetSnapshotStmt.get(String(key)) as
+      | { headers_json?: string; rows_json?: string; updated_at_ms?: number }
+      | undefined;
+    if (!row?.headers_json || !row.rows_json) return null;
+    const headers: unknown = JSON.parse(row.headers_json);
+    const rows: unknown = JSON.parse(row.rows_json);
+    const updatedAtMs = Number(row.updated_at_ms);
+    if (
+      !Array.isArray(headers) ||
+      !headers.every((h): h is string => typeof h === 'string') ||
+      !Array.isArray(rows) ||
+      !rows.every((r): r is unknown[] => Array.isArray(r)) ||
+      !Number.isFinite(updatedAtMs)
+    ) {
+      return null;
+    }
+    return { headers, rows, updatedAtMs };
+  } catch (e) {
+    console.error('[USAGE:SQLite] Failed to load sheet snapshot:', e);
+    return null;
+  }
+}
+
 export function startWALCheckpoint(intervalMs?: number | null): void {
   initDb();
-  purgeOldRecords();
   if (checkpointTimer) return;
   const effectiveIntervalMs = intervalMs ?? CHECKPOINT_INTERVAL_MS;
   checkpointTimer = setInterval(() => {
@@ -475,11 +557,16 @@ export function closeDb(): void {
   if (db) {
     try {
       insertStmt = null;
+      insertBatchTx = null;
       totalsStmt = null;
       topCommandsStmt = null;
       cleanupStmt = null;
       upsertMopupStateStmt = null;
       getMopupStateStmt = null;
+      upsertMopupKvStmt = null;
+      getMopupKvStmt = null;
+      upsertSheetSnapshotStmt = null;
+      getSheetSnapshotStmt = null;
       acquireEventLockStmt = null;
       cleanupExpiredEventLocksStmt = null;
       db.close();

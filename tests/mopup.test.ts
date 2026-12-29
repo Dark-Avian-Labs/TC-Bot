@@ -6,7 +6,6 @@ import {
   getMopupWindow,
   determineMopupStatus,
   formatTime,
-  getMopupOpenLabel,
   buildMopupAnnouncementEmbed,
   MOPUP_EMBED_TITLE,
 } from '../src/helper/mopup.js';
@@ -30,8 +29,9 @@ describe('formatTime', () => {
     expect(formatTime(16 * 3600000)).toBe('16:00:00');
   });
 
-  it('wraps durations above 24h like Date.toISOString does', () => {
-    expect(formatTime(25 * 3600000)).toBe('01:00:00');
+  it('formats durations of 24h and above without wrapping', () => {
+    expect(formatTime(24 * 3600000)).toBe('24:00:00');
+    expect(formatTime(25 * 3600000)).toBe('25:00:00');
   });
 });
 
@@ -145,13 +145,6 @@ describe('calculateMopupTiming', () => {
     const utcPlus2Result = calculateMopupTiming();
     expect(utcPlus2Result.status).toBe('ACTIVE');
     expect(utcPlus2Result.timestamp).not.toBe(utcResult.timestamp);
-  });
-});
-
-describe('getMopupOpenLabel', () => {
-  it('maps ACTIVE to open and INACTIVE to closed', () => {
-    expect(getMopupOpenLabel('ACTIVE')).toBe('open');
-    expect(getMopupOpenLabel('INACTIVE')).toBe('closed');
   });
 });
 

@@ -153,6 +153,11 @@ jobs:
       - name: Build TypeScript
         run: pnpm run build
 
+      - name: Prune development dependencies
+        run: |
+          pnpm prune --prod
+          node --input-type=module -e "import Database from 'better-sqlite3'; const db = new Database(':memory:'); db.close();"
+
       - name: List built files (debug)
         run: ls -la dist/
 
