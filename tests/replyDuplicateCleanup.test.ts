@@ -10,14 +10,24 @@ import {
 } from '../src/helper/replyDuplicateCleanup.js';
 
 describe('messageMatchesScope', () => {
-  it('scopes interaction replies by interaction id', () => {
-    const message = {
+  it('scopes interaction replies by interactionMetadata id and falls back to legacy interaction id', () => {
+    const modern = {
+      interactionMetadata: { id: 'interaction-meta' },
+      interaction: null,
+      reference: null,
+    };
+    const legacy = {
+      interactionMetadata: null,
       interaction: { id: 'interaction-1' },
       reference: null,
     };
 
-    expect(messageMatchesScope(message as never, { type: 'interaction', interactionId: 'interaction-1' })).toBe(true);
-    expect(messageMatchesScope(message as never, { type: 'interaction', interactionId: 'interaction-2' })).toBe(false);
+    expect(messageMatchesScope(modern as never, { type: 'interaction', interactionId: 'interaction-meta' })).toBe(true);
+    expect(messageMatchesScope(modern as never, { type: 'interaction', interactionId: 'interaction-other' })).toBe(
+      false,
+    );
+    expect(messageMatchesScope(legacy as never, { type: 'interaction', interactionId: 'interaction-1' })).toBe(true);
+    expect(messageMatchesScope(legacy as never, { type: 'interaction', interactionId: 'interaction-2' })).toBe(false);
   });
 
   it('scopes message replies by parent message id', () => {
@@ -31,8 +41,8 @@ describe('messageMatchesScope', () => {
   });
 
   it('scopes channel announcements to non-interaction, non-reply messages', () => {
-    const announcement = { interaction: null, reference: null };
-    const slashReply = { interaction: { id: 'interaction-1' }, reference: null };
+    const announcement = { interactionMetadata: null, interaction: null, reference: null };
+    const slashReply = { interactionMetadata: { id: 'interaction-1' }, interaction: null, reference: null };
 
     expect(messageMatchesScope(announcement as never, { type: 'announce', key: 'mopup' })).toBe(true);
     expect(messageMatchesScope(slashReply as never, { type: 'announce', key: 'mopup' })).toBe(false);

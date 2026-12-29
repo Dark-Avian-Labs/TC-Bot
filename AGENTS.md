@@ -16,7 +16,7 @@ Development talks to the `tc-bot-dev` app and the dev guild only. Its mopup chan
 
 ## Google Sheets
 
-Boot reads the service account from `GOOGLE_SERVICE_ACCOUNT_EMAIL` (`.env.config`) and `GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY` (encrypted, literal `\n` escapes are turned into newlines) through `src/helper/googleCredentials.ts`. Only when one of them is unset does it fall back to `GOOGLE_SERVICE_ACCOUNT_FILE` or `client_secret.json` in the working directory. The account is read-only and dev and production share it and the sheet. Boot prefetches the sheet before it logs in to Discord, so a bad credential or sheet id stops the process. `GOOGLE_SHEET_ID` is the numeric tab id from the sheet URL, not the tab name.
+Boot reads the service account from `GOOGLE_SERVICE_ACCOUNT_EMAIL` (`.env.config`) and `GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY` (encrypted, literal `\n` escapes are turned into newlines) through `src/helper/googleCredentials.ts`. Only when one of them is unset does it fall back to `GOOGLE_SERVICE_ACCOUNT_FILE` or `client_secret.json` in the working directory. The account is read-only and dev and production share it and the sheet. `GOOGLE_SHEET_ID` is the numeric tab id from the sheet URL, not the tab name, and `GOOGLE_SHEET_NAME` in `.env.config` skips the metadata lookup when set. Boot seeds the sheet cache from the last SQLite snapshot when present and refreshes from Google in the background; on a fresh DB with no snapshot it prefetches the sheet before logging in to Discord.
 
 Some modules read env once at import time: the `usageTracker` database path and flush settings, the `sheetsCache` TTL, and `ENABLE_LEGACY_MESSAGE_COMMANDS`. A test that needs other values sets them before a dynamic import.
 

@@ -354,3 +354,50 @@ describe('event locks', () => {
     expect(t.tryAcquireEventLock('k', 0, 1_001)).toBe(true);
   });
 });
+
+describe('sheet snapshots', () => {
+  it('saves and reloads snapshots across restarts and overwrites on conflict', async () => {
+    const first = await loadTracker();
+    expect(first.loadSheetSnapshot('sheet:1')).toBeNull();
+
+    expect(first.saveSheetSnapshot('sheet:1', ['troopName', 'troopTier'], [['Ranger', 1]], 1000)).toBe(true);
+    expect(
+      first.saveSheetSnapshot(
+        'sheet:1',
+        ['troopName', 'troopTier'],
+        [
+          ['Ranger', 1],
+          ['Yeti', 1],
+        ],
+        2000,
+      ),
+    ).toBe(true);
+    first.closeDb();
+
+    const second = await loadTracker();
+    expect(second.loadSheetSnapshot('sheet:1')).toEqual({
+      headers: ['troopName', 'troopTier'],
+      rows: [
+        ['Ranger', 1],
+        ['Yeti', 1],
+      ],
+      updatedAtMs: 2000,
+    });
+  });
+
+  it('returns null for corrupt snapshot JSON or invalid shapes', async () => {
+    const t = await loadTracker();
+    t.loadSheetSnapshot('seed');
+    withRawDb((db) => {
+      db.prepare(
+        "INSERT INTO sheet_cache_snapshot (key, headers_json, rows_json, updated_at_ms) VALUES ('bad-json', '{nope', '[]', 1)",
+      ).run();
+      db.prepare(
+        "INSERT INTO sheet_cache_snapshot (key, headers_json, rows_json, updated_at_ms) VALUES ('bad-shape', '[123]', '[]', 1)",
+      ).run();
+    });
+
+    expect(t.loadSheetSnapshot('bad-json')).toBeNull();
+    expect(t.loadSheetSnapshot('bad-shape')).toBeNull();
+  });
+});

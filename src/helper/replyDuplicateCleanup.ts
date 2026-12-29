@@ -96,10 +96,6 @@ export async function channelHasMatchingBotMessage(
   }
 }
 
-export function embedFingerprint(embed: EmbedBuilder): string {
-  return JSON.stringify({ embeds: [embedDataFingerprint(embed.toJSON())] });
-}
-
 export function outgoingFingerprint(options: string | MessageCreateOptions): string {
   if (typeof options === 'string') {
     return JSON.stringify({ content: options, embeds: [] });
@@ -119,13 +115,12 @@ export function outgoingFingerprint(options: string | MessageCreateOptions): str
 export function messageMatchesScope(message: Message, scope: DedupeScope): boolean {
   switch (scope.type) {
     case 'interaction':
-      return message.interaction?.id === scope.interactionId;
+      return (message.interactionMetadata?.id ?? message.interaction?.id) === scope.interactionId;
     case 'reply':
       return message.reference?.messageId === scope.parentMessageId;
     case 'announce':
-      return !message.interaction && !message.reference?.messageId;
     case 'channel':
-      return !message.interaction && !message.reference?.messageId;
+      return !message.interactionMetadata && !message.interaction && !message.reference?.messageId;
   }
 }
 

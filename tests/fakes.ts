@@ -42,6 +42,10 @@ export function createFakeInteraction(init: FakeInteractionInit = {}) {
     state.deferred = true;
     return { resource: null };
   });
+  const deferUpdate = vi.fn<AsyncFn>(async (..._args: unknown[]) => {
+    state.deferred = true;
+    return { resource: null };
+  });
   const editReply = vi.fn<AsyncFn>(async (..._args: unknown[]) => undefined);
   const followUp = vi.fn<AsyncFn>(async (..._args: unknown[]) => ({ resource: null }));
   const update = vi.fn<AsyncFn>(async (..._args: unknown[]) => undefined);
@@ -78,6 +82,7 @@ export function createFakeInteraction(init: FakeInteractionInit = {}) {
     isChatInputCommand: () => init.customId === undefined,
     reply,
     deferReply,
+    deferUpdate,
     editReply,
     followUp,
     update,
@@ -88,6 +93,7 @@ export function createFakeInteraction(init: FakeInteractionInit = {}) {
     raw: interaction,
     reply,
     deferReply,
+    deferUpdate,
     editReply,
     followUp,
     update,

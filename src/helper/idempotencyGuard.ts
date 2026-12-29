@@ -17,12 +17,7 @@ function startPeriodicCleanup(): void {
   if (cleanupTimer) return;
   cleanupTimer = setInterval(() => {
     if (seenIds.size === 0) return;
-    const now = Date.now();
-    if (seenIds.size >= MAX_ENTRIES) {
-      pruneExpired(now);
-      return;
-    }
-    pruneExpired(now);
+    pruneExpired(Date.now());
   }, CLEANUP_INTERVAL_MS);
   cleanupTimer.unref?.();
 }
@@ -30,13 +25,17 @@ function startPeriodicCleanup(): void {
 export function isDuplicateEventId(id: string, ttlMs = DEFAULT_TTL_MS): boolean {
   const now = Date.now();
 
-  if (seenIds.size >= MAX_ENTRIES) {
-    pruneExpired(now);
-  }
-
   const expiresAt = seenIds.get(id);
   if (expiresAt && expiresAt > now) {
     return true;
+  }
+
+  if (seenIds.size >= MAX_ENTRIES) {
+    pruneExpired(now);
+    if (seenIds.size >= MAX_ENTRIES && !seenIds.has(id)) {
+      const oldest = seenIds.keys().next().value;
+      if (oldest !== undefined) seenIds.delete(oldest);
+    }
   }
 
   seenIds.set(id, now + ttlMs);

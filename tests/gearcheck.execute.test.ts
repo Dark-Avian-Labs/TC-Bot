@@ -4,13 +4,13 @@ import gearcheck from '../src/commands/aow/gearcheck.js';
 import { createFakeInteraction, lastCallArg, lastEmbed } from './fakes.js';
 
 describe('/gearcheck execute', () => {
-  it('projects the stat to every upgrade level from the current one', async () => {
-    const { interaction, deferReply, editReply } = createFakeInteraction({ options: { stat: 120, level: 20 } });
+  it('projects the stat to every upgrade level from the current one without deferring', async () => {
+    const { interaction, deferReply, reply } = createFakeInteraction({ options: { stat: 120, level: 20 } });
 
     await gearcheck.execute(interaction);
 
-    expect(deferReply).toHaveBeenCalledOnce();
-    const embed = lastEmbed(editReply);
+    expect(deferReply).not.toHaveBeenCalled();
+    const embed = lastEmbed(reply);
     expect(embed.title).toBe('Gearcheck');
     const [current, calculated] = embed.fields ?? [];
     expect(current.value).toBe('```asciidoc\n+20: 120.00%```');
@@ -30,21 +30,21 @@ describe('/gearcheck execute', () => {
   });
 
   it('treats an unupgraded piece (+0) as the base stat and keeps decimals', async () => {
-    const { interaction, editReply } = createFakeInteraction({ options: { stat: 85.5, level: 0 } });
+    const { interaction, reply } = createFakeInteraction({ options: { stat: 85.5, level: 0 } });
 
     await gearcheck.execute(interaction);
 
-    const [current, calculated] = lastEmbed(editReply).fields ?? [];
+    const [current, calculated] = lastEmbed(reply).fields ?? [];
     expect(current.value).toContain('+0: 85.50%');
     expect(calculated.value).toContain('+50:: 513.00%');
   });
 
   it('formats large values with thousands separators', async () => {
-    const { interaction, editReply } = createFakeInteraction({ options: { stat: 12_345.5, level: 0 } });
+    const { interaction, reply } = createFakeInteraction({ options: { stat: 12_345.5, level: 0 } });
 
     await gearcheck.execute(interaction);
 
-    expect(lastEmbed(editReply).fields?.[0].value).toContain('12,345.50%');
+    expect(lastEmbed(reply).fields?.[0].value).toContain('12,345.50%');
   });
 
   it.each([
@@ -55,18 +55,18 @@ describe('/gearcheck execute', () => {
     ['a negative level', { stat: 10, level: -1 }, 'Gear level cannot be negative'],
     ['an absurd level', { stat: 10, level: 101 }, 'Gear level 101 is unreasonably high (max expected: 100).'],
   ])('rejects %s', async (_label, options, content) => {
-    const { interaction, editReply } = createFakeInteraction({ options });
+    const { interaction, reply } = createFakeInteraction({ options });
 
     await gearcheck.execute(interaction);
 
-    expect(lastCallArg(editReply)).toEqual({ content });
+    expect(lastCallArg(reply)).toMatchObject({ content, flags: 64 });
   });
 
   it('accepts the maximum level', async () => {
-    const { interaction, editReply } = createFakeInteraction({ options: { stat: 11, level: 100 } });
+    const { interaction, reply } = createFakeInteraction({ options: { stat: 11, level: 100 } });
 
     await gearcheck.execute(interaction);
 
-    expect(lastEmbed(editReply).title).toBe('Gearcheck');
+    expect(lastEmbed(reply).title).toBe('Gearcheck');
   });
 });

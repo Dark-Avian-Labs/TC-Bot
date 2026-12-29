@@ -159,25 +159,25 @@ describe('/metrics', () => {
     // 31 March minus one month clamps to the end of February instead of overflowing into March.
     ['monthly', '2026-02-28 12:30:45', 'Monthly (last month)'],
     ['yearly', '2025-03-31 12:30:45', 'Yearly (last year)'],
-  ])('queries %s metrics since %s', async (period, since, label) => {
-    const { interaction, deferReply, editReply } = createFakeInteraction({ options: { period } });
+  ])('queries %s metrics since %s without deferring', async (period, since, label) => {
+    const { interaction, deferReply, reply } = createFakeInteraction({ options: { period } });
 
     await metrics.execute(interaction);
 
-    expect(deferReply).toHaveBeenCalledOnce();
+    expect(deferReply).not.toHaveBeenCalled();
     expect(totals).toHaveBeenCalledWith(since);
     expect(top).toHaveBeenCalledWith(since, 10);
-    const embed = lastEmbed(editReply);
+    const embed = lastEmbed(reply);
     expect(embed.title).toBe('Command Metrics');
     expect(embed.description).toBe(`Timeframe: ${label}`);
   });
 
   it('reports totals, success rate and the most used commands', async () => {
-    const { interaction, editReply } = createFakeInteraction({ options: { period: 'weekly' } });
+    const { interaction, reply } = createFakeInteraction({ options: { period: 'weekly' } });
 
     await metrics.execute(interaction);
 
-    const [totalsField, topField] = lastEmbed(editReply).fields ?? [];
+    const [totalsField, topField] = lastEmbed(reply).fields ?? [];
     expect(totalsField.value).toBe('Total: 3\nSuccess: 2\nFailed: 1\nSuccess rate: 66.7%');
     expect(topField.name).toBe('Top 10 Commands');
     expect(topField.value).toBe('01. healtroop — 1,234\n02. ping — 2');
@@ -186,21 +186,24 @@ describe('/metrics', () => {
   it('shows an empty state without dividing by zero', async () => {
     totals.mockReturnValue({ total_count: 0, success_count: 0, failure_count: 0 });
     top.mockReturnValue([]);
-    const { interaction, editReply } = createFakeInteraction({ options: {} });
+    const { interaction, reply } = createFakeInteraction({ options: {} });
 
     await metrics.execute(interaction);
 
-    const [totalsField, topField] = lastEmbed(editReply).fields ?? [];
+    const [totalsField, topField] = lastEmbed(reply).fields ?? [];
     expect(totalsField.value).toContain('Success rate: 0.0%');
     expect(topField.value).toBe('No data yet.');
   });
 
   it('rejects a period that is not one of the choices', async () => {
-    const { interaction, editReply } = createFakeInteraction({ options: { period: 'hourly' } });
+    const { interaction, reply } = createFakeInteraction({ options: { period: 'hourly' } });
 
     await metrics.execute(interaction);
 
-    expect(String(lastCallArg(editReply))).toContain('Invalid timeframe.');
+    expect(lastCallArg(reply)).toMatchObject({
+      content: expect.stringContaining('Invalid timeframe.'),
+      flags: 64,
+    });
     expect(totals).not.toHaveBeenCalled();
   });
 
@@ -208,11 +211,14 @@ describe('/metrics', () => {
     totals.mockImplementation(() => {
       throw new Error('database is locked');
     });
-    const { interaction, editReply } = createFakeInteraction({ options: {} });
+    const { interaction, reply } = createFakeInteraction({ options: {} });
 
     await metrics.execute(interaction);
 
-    expect(String(lastCallArg(editReply))).toContain('Metrics are temporarily unavailable.');
+    expect(lastCallArg(reply)).toMatchObject({
+      content: expect.stringContaining('Metrics are temporarily unavailable.'),
+      flags: 64,
+    });
   });
 });
 

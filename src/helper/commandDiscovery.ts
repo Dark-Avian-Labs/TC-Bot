@@ -28,7 +28,7 @@ export async function discoverCommandFiles(
       continue;
     }
 
-    if (current.endsWith(extension)) {
+    if (current.endsWith(extension) && !current.endsWith('.d.ts')) {
       files.push(current);
     }
   }

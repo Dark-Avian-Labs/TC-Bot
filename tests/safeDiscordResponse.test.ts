@@ -89,63 +89,13 @@ describe('safeInteractionReply', () => {
     expect(lastCallArg(reply)).toEqual({ content: 'Pong!', withResponse: true });
   });
 
-  it('returns the sent message of a public reply', async () => {
+  it('returns the sent message of a public reply without scanning channel history', async () => {
     const { channel } = createChannel();
     const sent = createFakeSentMessage(botMessageIn(channel, { id: 'm1', content: 'hello' }));
-    channel.messages.fetch.mockResolvedValueOnce(new Map([['m1', sent]]));
     const { interaction, reply } = createFakeInteraction();
     reply.mockResolvedValueOnce({ resource: { message: sent } } as never);
 
     expect(await safeInteractionReply(interaction, 'hello')).toBe(sent);
-  });
-
-  it('removes an earlier identical reply to the same interaction, keeping the one it just sent', async () => {
-    const duplicate = createFakeChannelMessage({
-      id: 'older',
-      content: 'hello',
-      interactionId: 'i-1',
-      createdTimestamp: 10,
-    });
-    const otherInteraction = createFakeChannelMessage({
-      id: 'other',
-      content: 'hello',
-      interactionId: 'i-2',
-      createdTimestamp: 5,
-    });
-    const { channel } = createChannel();
-    const sent = createFakeSentMessage(
-      botMessageIn(channel, { id: 'newer', content: 'hello', interaction: { id: 'i-1' }, createdTimestamp: 20 }),
-    );
-    channel.messages.fetch.mockResolvedValueOnce(
-      new Map<string, unknown>([
-        ['older', duplicate.message],
-        ['other', otherInteraction.message],
-        ['newer', sent],
-      ]),
-    );
-    const { interaction, reply } = createFakeInteraction({ id: 'i-1' });
-    reply.mockResolvedValueOnce({ resource: { message: sent } } as never);
-
-    const result = await safeInteractionReply(interaction, 'hello');
-
-    expect(result).toBe(sent);
-    expect(duplicate.remove).toHaveBeenCalledOnce();
-    expect(otherInteraction.remove).not.toHaveBeenCalled();
-    expect(sent.delete).not.toHaveBeenCalled();
-  });
-
-  it('does not read channel history in a guild where the bot cannot read it', async () => {
-    const { channel } = createChannel([]);
-    const sent = createFakeSentMessage(botMessageIn(channel, { id: 'm1', content: 'hi' }));
-    const { interaction, reply, raw } = createFakeInteraction();
-    raw.inGuild = () => true;
-    (raw as unknown as { appPermissions: PermissionsBitField }).appPermissions = new PermissionsBitField(
-      PermissionFlagsBits.ViewChannel,
-    );
-    reply.mockResolvedValueOnce({ resource: { message: sent } } as never);
-
-    await safeInteractionReply(interaction, 'hi');
-
     expect(channel.messages.fetch).not.toHaveBeenCalled();
   });
 
@@ -166,12 +116,12 @@ describe('safeDeferReply', () => {
     expect(lastCallArg(deferReply)).toEqual({ flags: MessageFlags.Ephemeral });
   });
 
-  it('defers publicly and asks for the response message', async () => {
+  it('defers publicly without requesting the response message', async () => {
     const { interaction, deferReply, raw } = createFakeInteraction();
 
     await safeDeferReply(interaction);
 
-    expect(lastCallArg(deferReply)).toEqual({ withResponse: true });
+    expect(deferReply).toHaveBeenCalledWith(undefined);
     expect(raw.deferred).toBe(true);
   });
 });

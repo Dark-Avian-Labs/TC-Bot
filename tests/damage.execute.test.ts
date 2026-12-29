@@ -110,6 +110,18 @@ describe('/damage execute', () => {
     expect(lastCallArg<{ components: unknown[] }>(editReply).components).toEqual([]);
   });
 
+  it('replies directly without deferring when the sheet cache is already warm', async () => {
+    const { discord } = clientWith([rifleman, walker]);
+    const cold = createFakeInteraction({ options: baseOptions, client: discord });
+    await damage.execute(cold.interaction);
+    expect(cold.deferReply).toHaveBeenCalledOnce();
+
+    const warm = createFakeInteraction({ options: baseOptions, client: discord });
+    await damage.execute(warm.interaction);
+    expect(warm.deferReply).not.toHaveBeenCalled();
+    expect(warm.reply).toHaveBeenCalledOnce();
+  });
+
   it('can leave the crit out', async () => {
     const { discord } = clientWith([rifleman, walker]);
     const { interaction, editReply } = createFakeInteraction({
@@ -143,13 +155,13 @@ describe('/damage execute', () => {
   it('says so when the sheet is unavailable or unconfigured', async () => {
     const noSheets = createFakeInteraction({ options: baseOptions, client: createFakeClient({ sheets: null }) });
     await damage.execute(noSheets.interaction);
-    expect(lastCallArg(noSheets.editReply)).toEqual({ content: 'Google Sheets is not available.' });
+    expect(lastCallArg(noSheets.reply)).toMatchObject({ content: 'Google Sheets is not available.' });
 
     vi.stubEnv('GOOGLE_SHEET_ID', '');
     const { discord } = clientWith([rifleman, walker]);
     const noId = createFakeInteraction({ options: baseOptions, client: discord });
     await damage.execute(noId.interaction);
-    expect(lastCallArg(noId.editReply)).toEqual({
+    expect(lastCallArg(noId.reply)).toMatchObject({
       content: 'Google Sheet is not configured (missing GOOGLE_SHEET_ID).',
     });
   });
@@ -329,7 +341,7 @@ describe('/damage execute', () => {
       );
     });
 
-    it('falls back to a plain message when the sheet read fails mid-selection', async () => {
+    it('defers on a cold cache and falls back to a plain message when the sheet read fails mid-selection', async () => {
       const { discord, valuesGet } = clientWith([...attackers, walker]);
       const first = createFakeInteraction({ id: 'calc-5', userId: 'user-7', options: baseOptions, client: discord });
       await damage.execute(first.interaction);
@@ -344,7 +356,8 @@ describe('/damage execute', () => {
       });
       await damage.handleSelect!(pick.interaction as never);
 
-      expect(lastCallArg(pick.update)).toEqual({ content: 'Failed to render selection.', components: [] });
+      expect(pick.deferUpdate).toHaveBeenCalledOnce();
+      expect(lastCallArg(pick.editReply)).toEqual({ content: 'Failed to render selection.', components: [] });
     });
   });
 });
